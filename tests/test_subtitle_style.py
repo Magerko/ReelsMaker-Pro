@@ -110,3 +110,11 @@ def test_styles_render_in_ffmpeg(tmp_path, highlight):
                     "-filter_complex", f"[0:v]{ss.subtitle_filter(subs, style)}[v]",
                     "-map", "[v]", "-frames:v", "1", str(out)], check=True, cwd=str(tmp_path))
     assert out.stat().st_size > 1000
+
+
+def test_chinese_words_are_not_spaced_and_whisper_spacing_is_kept():
+    chinese = ss.build_highlight_ass([[(0.0, 0.5, "你好"), (0.5, 1.0, "世界")]], {})
+    assert "你好{\\1c" in chinese and "你好 " not in chinese
+    latin = ss.build_highlight_ass([[(0.0, 0.5, " Hello"), (0.5, 1.0, " world")]], {})
+    first = [line for line in latin.splitlines() if line.startswith("Dialogue:")][0]
+    assert first.endswith(",,{\\1c&H00D4FF&}Hello{\\r} world")

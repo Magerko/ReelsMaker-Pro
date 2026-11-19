@@ -130,7 +130,28 @@ def _ass_time(seconds: float) -> str:
 
 
 def _ass_text(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ").strip()
+    return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ")
+
+
+def _is_cjk(text: str) -> bool:
+    return any("\u3000" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af" or "\uff00" <= ch <= "\uffef"
+               for ch in text)
+
+
+def _spaced(texts: List[str]) -> List[str]:
+    """Пробелы между словами: как отдала модель, а если их нет — по языку.
+
+    Whisper отдаёт слова с ведущим пробелом там, где он нужен, и без него в
+    китайском и японском. Слова из других источников бывают без пробелов
+    вовсе — тогда ставим их сами, кроме иероглифов.
+    """
+    if not texts:
+        return texts
+    result = list(texts)
+    if not any(t[:1].isspace() for t in result[1:]) and not _is_cjk("".join(result)):
+        result = [result[0]] + [" " + t for t in result[1:]]
+    result[0] = result[0].lstrip()
+    return result
 
 
 def ass_header(style: Dict) -> str:
@@ -181,16 +202,27 @@ def build_highlight_ass(lines: Iterable[Sequence[Word]], style: Dict) -> str:
         line = [w for w in line if str(w[2]).strip()]
         if not line:
             continue
-        texts = [_ass_text(w[2]) for w in line]
+        texts = _spaced([_ass_text(w[2]) for w in line])
         line_end = max(w[1] for w in line)
         for index, (start, end, _) in enumerate(line):
             stop = line[index + 1][0] if index + 1 < len(line) else line_end
             if stop <= start:
                 stop = max(end, start + 0.05)
-            parts = [f"{{\\1c{highlight}}}{text}{{\\r}}" if i == index else text
-                     for i, text in enumerate(texts)]
-            events.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(stop)},Default,,0,0,0,,{' '.join(parts)}")
+            events.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(stop)},Default,,0,0,0,,"
+                          f"{_highlighted(texts, index, highlight)}")
     return ass_header(style) + "\n".join(events) + "\n"
+
+
+def _highlighted(texts: List[str], index: int, colour: str) -> str:
+    """Строка, где слово index окрашено; пробел перед словом остаётся вне тега."""
+    parts = []
+    for i, text in enumerate(texts):
+        if i == index:
+            stripped = text.lstrip()
+            parts.append(f"{text[:len(text) - len(stripped)]}{{\\1c{colour}}}{stripped}{{\\r}}")
+        else:
+            parts.append(text)
+    return "".join(parts)
 
 
 def write_highlight_ass(words_json_path: str, ass_path: str, style: Dict, words_per_line: int) -> str:
@@ -209,12 +241,10 @@ def write_highlight_ass(words_json_path: str, ass_path: str, style: Dict, words_
 def write_sample_subtitles(path: str, text: str, style: Dict, duration: float = 36000.0) -> str:
     """Образец для предпросмотра: одна строка на всё время, с подсветкой второго слова."""
     style = normalize_style(style)
-    words = text.split()
+    words = text.split() if not _is_cjk(text) else list(text.replace(" ", ""))
     if style["word_highlight"] and len(words) > 1:
-        highlight = _inline_colour(style["highlight_color"])
-        parts = [f"{{\\1c{highlight}}}{_ass_text(w)}{{\\r}}" if i == 1 else _ass_text(w)
-                 for i, w in enumerate(words)]
-        body = ass_header(style) + f"Dialogue: 0,{_ass_time(0)},{_ass_time(duration)},Default,,0,0,0,,{' '.join(parts)}\n"
+        line = _highlighted(_spaced([_ass_text(w) for w in words]), 1, _inline_colour(style["highlight_color"]))
+        body = ass_header(style) + f"Dialogue: 0,{_ass_time(0)},{_ass_time(duration)},Default,,0,0,0,,{line}\n"
         path = os.path.splitext(path)[0] + ".ass"
     else:
         body = f"1\n00:00:00,000 --> 10:00:00,000\n{text}\n"

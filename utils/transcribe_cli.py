@@ -118,13 +118,15 @@ def transcribe(model, args, language):
             continue
         timed_segments.append({
             'start': segment.start, 'end': segment.end,
-            'words': [{'start': w.start, 'end': w.end, 'word': w.word.strip()} for w in words],
+            # Слово хранится с ведущим пробелом, как его отдаёт модель: в
+            # китайском пробелов между словами нет, и вставлять их нельзя.
+            'words': [{'start': w.start, 'end': w.end, 'word': w.word} for w in words],
         })
         for start in range(0, len(words), args.words_per_line):
             chunk = words[start:start + args.words_per_line]
             if not chunk:
                 continue
-            text = ' '.join(word.word for word in chunk).strip()
+            text = ''.join(word.word for word in chunk).strip()
             lines.append('%d\n%s --> %s\n%s\n\n' % (
                 index, _format_time(chunk[0].start), _format_time(chunk[-1].end), text))
             index += 1
