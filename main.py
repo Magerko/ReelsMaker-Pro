@@ -80,6 +80,8 @@ def main():
 
     w = VideoUnicApp()
     w.show()
+    # По этой строке сборка релиза проверяет, что собранное окно открывается.
+    logging.info("Main window shown.")
     sys.exit(app.exec_())
 
 
