@@ -33,7 +33,8 @@ def _format_time(seconds):
     return f"{int(h):02}:{int(m):02}:{int(s):02},{ms:03}"
 
 
-def _worker_command(audio_path, srt_path, model_name, language, words_per_line):
+def _worker_command(audio_path, srt_path, model_name, language, words_per_line,
+                    words_json_path=None):
     """Как запустить дочерний процесс — из сборки или из исходников."""
     arguments = [
         WORKER_FLAG,
@@ -43,6 +44,8 @@ def _worker_command(audio_path, srt_path, model_name, language, words_per_line):
         '--language', language or '',
         '--words-per-line', str(words_per_line),
     ]
+    if words_json_path:
+        arguments += ['--words-json', words_json_path]
     if getattr(sys, 'frozen', False):
         # Отдельный исполняемый файл со своим набором библиотек. Перезапускать
         # само приложение нельзя: рядом с ним лежит Qt, Windows подтянет его в
@@ -62,8 +65,9 @@ def generate_srt_from_whisper(
         words_per_line: int,
         progress_callback: Optional[Callable[[int], None]] = None,
         cancel_token: Optional[CancelToken] = None,
+        words_json_path: Optional[str] = None,
 ):
-    """Распознаёт речь и пишет SRT.
+    """Распознаёт речь и пишет SRT (и, если просят, время слов в JSON).
 
     Работа идёт в отдельном процессе: Qt и ctranslate2 конфликтуют при загрузке
     нативных библиотек, и в одном процессе с интерфейсом обращение к модели
@@ -71,7 +75,8 @@ def generate_srt_from_whisper(
     """
     if cancel_token:
         cancel_token.raise_if_cancelled()
-    command = _worker_command(audio_path, srt_path, model_name, language, words_per_line)
+    command = _worker_command(audio_path, srt_path, model_name, language, words_per_line,
+                              words_json_path)
 
     creationflags = 0
     if platform.system() == 'Windows':

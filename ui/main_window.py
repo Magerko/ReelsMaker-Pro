@@ -31,6 +31,7 @@ from utils.path_utils import resource_path
 from utils import links
 from utils.i18n import LANGUAGES, current_language, tr
 from utils.settings_store import load_settings, save_settings
+from utils.subtitle_style import first_subtitle_text, normalize_style
 from ui.subtitle_preview_dialog import SubtitlePreviewDialog
 
 
@@ -220,6 +221,8 @@ class ProcessingWidgetContent(QWidget):
         self.last_output_path = None
         self.last_report = None
         self.failed_count = 0
+        self.subtitle_style = normalize_style(
+            parent_window.settings.get('subtitle_style'), current_language())
         self.init_ui()
 
     def init_ui(self):
@@ -690,16 +693,23 @@ class ProcessingWidgetContent(QWidget):
         subs_whisper_layout.addLayout(whisper_row3)
         subs_main_layout.addWidget(self.subs_whisper_widget)
 
+        self.subs_highlight_check = QCheckBox(tr("style.word_highlight"))
+        self.subs_highlight_check.setToolTip(tr("style.word_highlight_tip"))
+        self.subs_highlight_check.setChecked(self.subtitle_style['word_highlight'])
+        self.subs_highlight_check.toggled.connect(self.on_highlight_toggled)
+        subs_whisper_layout.addWidget(self.subs_highlight_check)
+
         common_style_layout = QHBoxLayout()
         common_style_layout.addWidget(QLabel(tr("subs.size")))
         self.subs_size_spin = QSpinBox()
         self.subs_size_spin.setRange(10, 100)
-        self.subs_size_spin.setValue(36)
+        self.subs_size_spin.setValue(self.subtitle_style['size'])
+        self.subs_size_spin.valueChanged.connect(self.on_subtitle_size_changed)
         common_style_layout.addWidget(self.subs_size_spin)
 
+        # Редактор открывается всегда: без своего SRT он показывает образец.
         self.subs_preview_btn = QPushButton(tr("subs.style_button"))
         self.subs_preview_btn.clicked.connect(self.on_subtitle_preview)
-        self.subs_preview_btn.setEnabled(False)
         common_style_layout.addWidget(self.subs_preview_btn)
         common_style_layout.addStretch(1)
         subs_main_layout.addLayout(common_style_layout)
@@ -817,13 +827,32 @@ class ProcessingWidgetContent(QWidget):
         self.on_zoom_mode_changed()
         self.on_speed_mode_changed()
         self.video_list_widget.files_dropped.connect(self.refresh_video_list_display)
-        self.subs_from_file_radio.toggled.connect(self.update_preview_btn_state)
-        self.subs_srt_path.textChanged.connect(self.update_preview_btn_state)
 
-    def update_preview_btn_state(self):
-        is_file_mode = self.subs_from_file_radio.isChecked()
-        has_srt = bool(self.subs_srt_path.text())
-        self.subs_preview_btn.setEnabled(is_file_mode and has_srt)
+    def preview_settings(self):
+        """Настройки кадра для предпросмотра — без входного и выходного файла."""
+        return {
+            'filters': self.selected_filters(),
+            'zoom_p': self.zoom_static_spin.value(),
+            'overlay_file': self.overlay_path.text().strip() or None,
+            'overlay_pos': self.overlay_pos_combo.currentData(),
+            'output_format': self.output_format_combo.currentData(),
+            'blur_background': self.blur_background_checkbox.isChecked(),
+            'filler_path': self.get_filler_path(),
+            'split_content_height': self.split_layout_combo.currentData(),
+            'content_on_top': self.split_pos_combo.currentData() == SPLIT_CONTENT_TOP,
+        }
+
+    def store_subtitle_style(self):
+        self.parent_window.settings['subtitle_style'] = dict(self.subtitle_style)
+        self.parent_window.save_settings()
+
+    def on_subtitle_size_changed(self, value):
+        self.subtitle_style['size'] = value
+        self.store_subtitle_style()
+
+    def on_highlight_toggled(self, checked):
+        self.subtitle_style['word_highlight'] = checked
+        self.store_subtitle_style()
 
     def on_subs_mode_changed(self):
         is_from_file = self.subs_from_file_radio.isChecked()
@@ -858,20 +887,12 @@ class ProcessingWidgetContent(QWidget):
                 self.on_preview_error(tr("preview.crop_failed", error=e))
                 return
 
-        params = {
+        params = self.preview_settings()
+        params.update({
             'in_path': in_path,
             'out_path': temp_preview_path,
-            'filters': self.selected_filters(),
-            'zoom_p': self.zoom_static_spin.value(),
-            'overlay_file': self.overlay_path.text().strip() or None,
-            'overlay_pos': self.overlay_pos_combo.currentData(),
-            'output_format': self.output_format_combo.currentData(),
-            'blur_background': self.blur_background_checkbox.isChecked(),
             'crop_filter': crop_filter,
-            'filler_path': self.get_filler_path(),
-            'split_content_height': self.split_layout_combo.currentData(),
-            'content_on_top': self.split_pos_combo.currentData() == SPLIT_CONTENT_TOP
-        }
+        })
         self.set_controls_enabled(False)
         self.preview_label.setText(tr("preview.generating"))
         self.parent_window.temp_files.append(temp_preview_path)
@@ -1112,7 +1133,7 @@ class ProcessingWidgetContent(QWidget):
             subtitle_settings["language"] = self.subs_lang_combo.currentData()
             subtitle_settings["words_per_line"] = self.subs_words_spin.value()
 
-        subtitle_settings["style"] = {"font_size": self.subs_size_spin.value()}
+        subtitle_settings["style"] = dict(self.subtitle_style)
 
         self.processing_thread = Worker(
             files=video_files,
@@ -1230,27 +1251,29 @@ class ProcessingWidgetContent(QWidget):
 
     def on_subtitle_preview(self):
         selected_items = self.video_list_widget.selectedItems()
-        if not selected_items:
-            QMessageBox.warning(self, tr("preview.no_video_title"), tr("subs.no_video"))
-            return
+        if selected_items:
+            video_path = selected_items[0].data(Qt.UserRole)
+        elif self.video_list_widget.count():
+            video_path = self.video_list_widget.item(0).data(Qt.UserRole)
+        else:
+            video_path = None
 
-        video_path = selected_items[0].data(Qt.UserRole)
+        sample_text = None
+        srt_path = self.subs_srt_path.text().strip()
+        if self.subs_from_file_radio.isChecked() and srt_path and os.path.exists(srt_path):
+            sample_text = first_subtitle_text(srt_path)
 
-        srt_path = None
-        if self.subs_from_file_radio.isChecked():
-            srt_path = self.subs_srt_path.text()
-            if not srt_path or not os.path.exists(srt_path):
-                QMessageBox.warning(self, tr("subs.no_srt_title"), tr("subs.no_srt"))
-                return
-
-        if not srt_path:
-            QMessageBox.warning(self, tr("subs.preview_unsupported_title"), tr("subs.preview_unsupported"))
-            return
-
-        dialog = SubtitlePreviewDialog(video_path, srt_path, self)
+        dialog = SubtitlePreviewDialog(video_path, self.preview_settings(), self.subtitle_style,
+                                       sample_text, self)
         if dialog.exec_() == QDialog.Accepted:
-            style = dialog.get_style()
-            self.subs_size_spin.setValue(style.get('size', 36))
+            self.subtitle_style = dialog.get_style()
+            self.subs_size_spin.blockSignals(True)
+            self.subs_size_spin.setValue(self.subtitle_style['size'])
+            self.subs_size_spin.blockSignals(False)
+            self.subs_highlight_check.blockSignals(True)
+            self.subs_highlight_check.setChecked(self.subtitle_style['word_highlight'])
+            self.subs_highlight_check.blockSignals(False)
+            self.store_subtitle_style()
 
 
 class VideoUnicApp(QMainWindow):

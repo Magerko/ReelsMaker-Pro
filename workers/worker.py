@@ -13,6 +13,7 @@ from utils.cancel import CancelToken, Cancelled
 from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT
 from utils.ffmpeg_utils import process_single, detect_crop_dimensions, pick_random_filler
 from utils.i18n import tr
+from utils.subtitle_style import write_highlight_ass
 from utils.subtitle_utils import extract_audio, generate_srt_from_whisper
 from workers.report import BatchProgress, BatchReport, FileFailure, describe_error
 
@@ -175,7 +176,10 @@ class Worker(QThread):
                 stem = f"{index:04d}"
                 audio_path = os.path.join(self._temp_dir, f"{stem}.wav")
                 srt_path = os.path.join(self._temp_dir, f"{stem}.srt")
-                prepared.temp_files += [audio_path, srt_path]
+                highlight = bool(self.subtitle_settings.get("style", {}).get("word_highlight"))
+                words_path = os.path.join(self._temp_dir, f"{stem}.words.json") if highlight else None
+                ass_path = os.path.join(self._temp_dir, f"{stem}.ass")
+                prepared.temp_files += [audio_path, srt_path, ass_path] + ([words_path] if words_path else [])
 
                 self._emit_status(prepare_line=tr("status.extract_audio", index=index + 1, total=total))
                 extract_audio(path, audio_path, cancel_token=token)
@@ -194,10 +198,15 @@ class Worker(QThread):
                     words_per_line=self.subtitle_settings.get("words_per_line"),
                     progress_callback=on_progress,
                     cancel_token=token,
+                    words_json_path=words_path,
                 )
                 # Звук нужен только распознаванию; на длинном ролике это сотни мегабайт.
                 os.remove(audio_path)
                 prepared.srt_path = srt_path
+                if words_path and os.path.exists(words_path):
+                    prepared.srt_path = write_highlight_ass(
+                        words_path, ass_path, self.subtitle_settings.get("style", {}),
+                        self.subtitle_settings.get("words_per_line") or 4)
             elif mode == "srt_file":
                 srt_path = self.subtitle_settings.get("srt_path")
                 if not srt_path or not os.path.exists(srt_path):

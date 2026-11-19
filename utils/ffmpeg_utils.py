@@ -13,10 +13,8 @@ from collections import deque
 
 from .cancel import CancelToken, Cancelled, tracked
 from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, VIDEO_EXTENSIONS
-from .filter_graph import (
-    build_preview_command, build_render_command, build_subtitle_filter,
-    resolve_filter_templates,
-)
+from .filter_graph import build_preview_command, build_render_command, resolve_filter_templates
+from .subtitle_style import subtitle_filter as build_subtitle_filter
 from .path_utils import resource_path
 
 logger = logging.getLogger(__name__)
@@ -427,8 +425,7 @@ def process_single(
     # сам становится приметой: по ней вычисляли партии роликов из телеграм-ботов.
     unique = build_uniquify_plan(in_path, uniquify_methods) if uniquify else None
     duration = get_video_duration(in_path)
-    subtitle_filter = (build_subtitle_filter(srt_path, subtitle_style)
-                       if srt_path and subtitle_style else None)
+    subtitle_filter = build_subtitle_filter(srt_path, subtitle_style) if srt_path else None
     cmd = build_render_command(
         in_path, out_path,
         filter_templates=resolve_filter_templates(filters),
@@ -471,7 +468,9 @@ def generate_preview(
         crop_filter: Optional[str] = None,
         filler_path: Optional[str] = None,
         split_content_height: int = 1080,
-        content_on_top: bool = True
+        content_on_top: bool = True,
+        srt_path: Optional[str] = None,
+        subtitle_style: Optional[Dict] = None,
 ):
     duration = get_video_duration(in_path)
     is_gif_input = in_path.lower().endswith('.gif')
@@ -488,5 +487,6 @@ def generate_preview(
         split_content_height=split_content_height,
         content_on_top=content_on_top,
         seek_seconds=duration / 2 if duration > 0 and not is_gif_input else 0,
+        subtitle_filter=build_subtitle_filter(srt_path, subtitle_style) if srt_path else None,
     )
     run_ffmpeg(cmd, input_file_for_log=in_path)

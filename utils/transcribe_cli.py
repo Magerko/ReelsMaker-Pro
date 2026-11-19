@@ -9,6 +9,7 @@
 stderr строками «PROGRESS n», готовый SRT пишется в файл.
 """
 import argparse
+import json
 import sys
 
 WORKER_FLAG = '--transcribe-worker'
@@ -54,6 +55,7 @@ def run(args):
 
     total = getattr(info, 'duration', 0) or 0
     lines = []
+    timed_segments = []
     index = 1
     # segments — генератор: распознавание идёт по мере обхода, поэтому прогресс
     # отдаём прямо здесь.
@@ -61,6 +63,10 @@ def run(args):
         words = getattr(segment, 'words', None)
         if not words:
             continue
+        timed_segments.append({
+            'start': segment.start, 'end': segment.end,
+            'words': [{'start': w.start, 'end': w.end, 'word': w.word.strip()} for w in words],
+        })
         for start in range(0, len(words), args.words_per_line):
             chunk = words[start:start + args.words_per_line]
             if not chunk:
@@ -74,6 +80,10 @@ def run(args):
 
     with open(args.srt, 'w', encoding='utf-8') as handle:
         handle.write(''.join(lines))
+    if args.words_json:
+        # Время каждого слова — для режима с подсветкой текущего слова.
+        with open(args.words_json, 'w', encoding='utf-8') as handle:
+            json.dump(timed_segments, handle, ensure_ascii=False)
     _emit('PROGRESS', 100)
     return 0
 
@@ -86,6 +96,7 @@ def main(argv):
     parser.add_argument('--model', default='base')
     parser.add_argument('--language', default='')
     parser.add_argument('--words-per-line', type=int, default=5, dest='words_per_line')
+    parser.add_argument('--words-json', default='', dest='words_json')
     args = parser.parse_args(argv)
     try:
         return run(args)

@@ -261,25 +261,6 @@ def escape_filter_path(path: str) -> str:
     return path.replace('\\', '/').replace(':', '\\:')
 
 
-def build_subtitle_filter(srt_path: str, style: Dict) -> str:
-    font_size = style.get("font_size", 36)
-    style_params = [
-        "Alignment=2",
-        "MarginL=25",
-        "MarginR=25",
-        "MarginV=70",
-        "FontName=Arial",
-        f"FontSize={font_size}",
-        "PrimaryColour=&HFFFFFF",
-        "BorderStyle=1",
-        "OutlineColour=&H000000",
-        "Outline=2",
-        "Shadow=1",
-    ]
-    style_string = r'\,'.join(style_params)
-    return f"subtitles='{escape_filter_path(srt_path)}':force_style='{style_string}'"
-
-
 def quality_args(codec: str, quality: int) -> List[str]:
     if "nvenc" in codec or "amf" in codec:
         return ["-cq", str(quality)]
@@ -423,6 +404,7 @@ def build_preview_command(
         split_content_height: int = 1080,
         content_on_top: bool = True,
         seek_seconds: float = 0.0,
+        subtitle_filter: Optional[str] = None,
 ) -> List[str]:
     """Аргументы ffmpeg для одного кадра предпросмотра."""
     is_gif_input = in_path.lower().endswith('.gif')
@@ -453,6 +435,7 @@ def build_preview_command(
         filler_label=filler_label,
         split_content_height=split_content_height,
         content_on_top=content_on_top,
+        subtitle_filter=subtitle_filter,
         overlay_label=overlay_label,
         overlay_pos=overlay_pos,
         final_format="format=rgba",
