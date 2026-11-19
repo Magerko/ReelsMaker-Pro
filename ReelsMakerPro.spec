@@ -21,7 +21,7 @@ datas = [
     ('resources/styles_dark.qss', 'resources'),
     ('resources/styles_light.qss', 'resources'),
 ]
-for folder in ('resources/icons', 'resources/presets'):
+for folder in ('resources/icons', 'resources/presets', 'resources/i18n'):
     if os.path.isdir(folder):
         datas.append((folder, folder))
 for extra in ('vendor/FFMPEG-LICENSE.txt',):
