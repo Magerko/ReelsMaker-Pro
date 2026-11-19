@@ -6,6 +6,7 @@ import sys
 import threading
 from typing import Callable, Optional
 
+from .cancel import CancelToken, Cancelled, tracked
 from .ffmpeg_utils import run_ffmpeg
 from .transcribe_cli import WORKER_FLAG
 
@@ -23,7 +24,7 @@ LANGUAGE_CODES = {
 }
 
 
-def extract_audio(video_path: str, audio_path: str):
+def extract_audio(video_path: str, audio_path: str, cancel_token: Optional[CancelToken] = None):
     cmd = [
         "-y",
         "-i", video_path,
@@ -33,7 +34,7 @@ def extract_audio(video_path: str, audio_path: str):
         "-c:a", "pcm_s16le",
         audio_path
     ]
-    run_ffmpeg(cmd, video_path)
+    run_ffmpeg(cmd, video_path, cancel_token=cancel_token)
 
 
 def _format_time(seconds):
@@ -71,6 +72,7 @@ def generate_srt_from_whisper(
         language: str,
         words_per_line: int,
         progress_callback: Optional[Callable[[int], None]] = None,
+        cancel_token: Optional[CancelToken] = None,
 ):
     """Распознаёт речь и пишет SRT.
 
@@ -78,6 +80,8 @@ def generate_srt_from_whisper(
     нативных библиотек, и в одном процессе с интерфейсом обращение к модели
     роняет программу без единого сообщения.
     """
+    if cancel_token:
+        cancel_token.raise_if_cancelled()
     command = _worker_command(audio_path, srt_path, model_name, language, words_per_line)
 
     creationflags = 0
@@ -100,22 +104,26 @@ def generate_srt_from_whisper(
     reader.start()
 
     failure = None
-    for line in process.stderr:
-        line = line.strip()
-        if line.startswith('PROGRESS ') and progress_callback:
-            try:
-                progress_callback(int(line.split(' ', 1)[1]))
-            except ValueError:
-                pass
-        elif line.startswith('ERROR '):
-            failure = line.split(' ', 1)[1]
-        elif line:
-            logger.info('transcriber: %s', line)
+    with tracked(cancel_token, process):
+        for line in process.stderr:
+            line = line.strip()
+            if line.startswith('PROGRESS ') and progress_callback:
+                try:
+                    progress_callback(int(line.split(' ', 1)[1]))
+                except ValueError:
+                    pass
+            elif line.startswith('ERROR '):
+                failure = line.split(' ', 1)[1]
+            elif line:
+                logger.info('transcriber: %s', line)
 
-    code = process.wait()
+        code = process.wait()
     reader.join(timeout=5)
     process.stdout.close()
     process.stderr.close()
+
+    if cancel_token and cancel_token.cancelled:
+        raise Cancelled()
 
     if code != 0 or failure:
         raise RuntimeError(

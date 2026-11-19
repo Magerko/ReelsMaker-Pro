@@ -9,7 +9,9 @@ import shutil
 import re
 from typing import List, Optional, Tuple, Dict, Callable
 import logging
+from collections import deque
 
+from .cancel import CancelToken, Cancelled, tracked
 from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, VIDEO_EXTENSIONS
 from .filter_graph import (
     build_preview_command, build_render_command, build_subtitle_filter,
@@ -42,72 +44,103 @@ FFMPEG_PATH_EFFECTIVE = find_executable(FFMPEG_PATH_BASE, "ffmpeg")
 FFPROBE_PATH_EFFECTIVE = find_executable(FFPROBE_PATH_BASE, "ffprobe")
 
 
+# Сколько последних строк вывода ffmpeg держать для сообщения об ошибке. Раньше
+# копился весь вывод уровня debug: на длинном ролике это сотни мегабайт.
+LOG_TAIL_LINES = 40
+
+# Ключи, которые ffmpeg пишет в канал -progress. В хвост лога они не идут:
+# иначе к моменту ошибки там остался бы только счётчик кадров.
+_PROGRESS_KEYS = frozenset((
+    "frame", "fps", "stream_0_0_q", "bitrate", "total_size", "out_time_us",
+    "out_time_ms", "out_time", "dup_frames", "drop_frames", "speed", "progress",
+))
+_TIME_RE = re.compile(r"out_time_(?:ms|us)=(\d+)")
+
+
+class FFmpegError(RuntimeError):
+    """ffmpeg завершился с ошибкой; tail — последние строки его вывода."""
+
+    def __init__(self, returncode: int, input_name: str, tail: List[str]):
+        self.returncode = returncode
+        self.input_name = input_name
+        self.tail = list(tail)
+        details = "\n".join(self.tail[-15:])
+        super().__init__(f"FFmpeg exited with code {returncode} on '{input_name}'"
+                         + (f":\n{details}" if details else ""))
+
+
+def _hidden_window_flags():
+    if platform.system() != "Windows":
+        return 0, None
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    return subprocess.CREATE_NO_WINDOW, startupinfo
+
+
 def run_ffmpeg(cmd: List[str], input_file_for_log: str = "input", duration: float = 0,
-               progress_callback: Optional[Callable[[int], None]] = None):
+               progress_callback: Optional[Callable[[int], None]] = None,
+               cancel_token: Optional[CancelToken] = None):
     if not FFMPEG_PATH_EFFECTIVE:
         raise FileNotFoundError("FFmpeg executable not found. Cannot run command.")
+    if cancel_token:
+        cancel_token.raise_if_cancelled()
 
-    creationflags = 0
-    startupinfo = None
-    if platform.system() == "Windows":
-        creationflags = subprocess.CREATE_NO_WINDOW
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = subprocess.SW_HIDE
-
+    creationflags, startupinfo = _hidden_window_flags()
     final_cmd = [FFMPEG_PATH_EFFECTIVE]
-
     if "-loglevel" not in cmd:
-        final_cmd.extend(["-loglevel", "debug"])
+        # Предупреждения оставляем: по ним видно, что не так с исходником.
+        final_cmd.extend(["-loglevel", "warning"])
+    final_cmd.append("-nostats")
     if progress_callback:
         final_cmd.extend(["-progress", "pipe:1"])
     if "-hide_banner" not in cmd:
         final_cmd.append("-hide_banner")
     final_cmd.extend(cmd)
-    command_for_log = ' '.join(shlex.quote(str(c)) for c in final_cmd)
-    logging.info(f"Running FFmpeg command: {command_for_log}")
-    try:
-        process_cwd = os.path.dirname(FFMPEG_PATH_EFFECTIVE)
+    input_name = os.path.basename(input_file_for_log)
+    logging.info("Running FFmpeg command: %s", ' '.join(shlex.quote(str(c)) for c in final_cmd))
 
+    try:
         process = subprocess.Popen(
             final_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding='utf-8', errors='replace',
+            stdin=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace',
             creationflags=creationflags, startupinfo=startupinfo, bufsize=1,
-            cwd=process_cwd
-        )
-        output_lines = []
-        time_regex = re.compile(r"out_time_ms=(\d+)")
-        while True:
-            line = process.stdout.readline()
-            if not line: break
-            line = line.strip()
-            if line:
-                logging.debug(f"FFmpeg: {line}")
-                output_lines.append(line)
-                if progress_callback and duration > 0 and line.startswith("out_time_ms"):
-                    match = time_regex.search(line)
-                    if match:
-                        elapsed_ms = int(match.group(1))
-                        progress = int((elapsed_ms / (duration * 1000000)) * 100)
-                        progress_callback(min(progress, 100))
-        process.stdout.close()
-        return_code = process.wait()
-        if return_code != 0:
-            raise subprocess.CalledProcessError(return_code, final_cmd, output="\n".join(output_lines),
-                                                stderr="\n".join(output_lines))
-        logging.info(f"FFmpeg successfully processed '{os.path.basename(input_file_for_log)}'")
+            cwd=os.path.dirname(FFMPEG_PATH_EFFECTIVE))
     except FileNotFoundError:
         raise FileNotFoundError(
-            f"FFmpeg executable not found at '{FFMPEG_PATH_EFFECTIVE}'. Please ensure FFmpeg is installed and accessible.")
-    except Exception as e:
-        raise RuntimeError(
-            f"An error occurred while running FFmpeg for file '{os.path.basename(input_file_for_log)}': {e}")
+            f"FFmpeg executable not found at '{FFMPEG_PATH_EFFECTIVE}'. "
+            "Please ensure FFmpeg is installed and accessible.")
+
+    tail = deque(maxlen=LOG_TAIL_LINES)
+    with tracked(cancel_token, process):
+        for line in process.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            key = line.split("=", 1)[0] if "=" in line else None
+            if key in _PROGRESS_KEYS:
+                if progress_callback and duration > 0:
+                    match = _TIME_RE.match(line)
+                    if match:
+                        # out_time_ms у ffmpeg исторически в микросекундах.
+                        progress_callback(min(100, int(int(match.group(1)) / (duration * 1e6) * 100)))
+                continue
+            tail.append(line)
+            logging.debug("FFmpeg: %s", line)
+        process.stdout.close()
+        return_code = process.wait()
+
+    if cancel_token and cancel_token.cancelled:
+        raise Cancelled()
+    if return_code != 0:
+        raise FFmpegError(return_code, input_name, list(tail))
+    logging.info("FFmpeg successfully processed '%s'", input_name)
 
 
 # ==============================================================================
 # ИСПРАВЛЕННАЯ ВЕРСИЯ ФУНКЦИИ
 # ==============================================================================
-def detect_crop_dimensions(path: str) -> Optional[str]:
+def detect_crop_dimensions(path: str, cancel_token: Optional[CancelToken] = None) -> Optional[str]:
     """
     Определяет размеры обрезки, используя FFMPEG (а не FFPROBE), что является
     правильным подходом для применения видеофильтров.
@@ -148,13 +181,22 @@ def detect_crop_dimensions(path: str) -> Optional[str]:
             cmd,
             stderr=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
             text=True,
             encoding='utf-8',
             errors='replace',
             creationflags=creationflags,
             startupinfo=startupinfo
         )
-        _, stderr_output = process.communicate(timeout=60)
+        with tracked(cancel_token, process):
+            try:
+                _, stderr_output = process.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+        if cancel_token and cancel_token.cancelled:
+            return None
 
         # Ищем последнюю строку с результатом
         crop_lines = [line for line in stderr_output.split('\n') if 'crop=' in line]
@@ -379,6 +421,7 @@ def process_single(
         uniquify: bool = False,
         uniquify_methods: Optional[Dict] = None,
         progress_callback: Optional[Callable[[int], None]] = None,
+        cancel_token: Optional[CancelToken] = None,
 ):
     # Значения разыгрываются на каждый файл заново. Постоянный набор правок
     # сам становится приметой: по ней вычисляли партии роликов из телеграм-ботов.
@@ -410,7 +453,10 @@ def process_single(
         source_duration=duration,
         has_audio=has_audio_stream(in_path),
     )
-    run_ffmpeg(cmd, input_file_for_log=in_path, duration=duration, progress_callback=progress_callback)
+    # Прогресс считается по времени выходного файла, а скорость его меняет.
+    output_duration = duration / (speed_p / 100.0) if speed_p > 0 else duration
+    run_ffmpeg(cmd, input_file_for_log=in_path, duration=output_duration,
+               progress_callback=progress_callback, cancel_token=cancel_token)
 
 
 def generate_preview(
