@@ -1,7 +1,7 @@
 import os
 import mimetypes
 from typing import List
-from .constants import VIDEO_EXTENSIONS, GIF_EXTENSIONS, VALID_INPUT_EXTENSIONS
+from .constants import VIDEO_EXTENSIONS, GIF_EXTENSIONS
 
 mimetypes.init()
 

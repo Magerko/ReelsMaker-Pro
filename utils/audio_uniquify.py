@@ -1,10 +1,8 @@
 import random
-from typing import Optional
 
 def get_pitch_shift_filter(shift_factor: float = None) -> str:
     if shift_factor is None:
         shift_factor = random.uniform(0.95, 1.05)
-    semitones = (shift_factor - 1.0) * 12
     return f"asetrate=44100*{shift_factor},aresample=44100"
 
 def get_reverb_filter(room_size: float = None) -> str:

@@ -22,8 +22,7 @@ def get_dynamic_zoom_filter(duration: float, start_zoom: float = 1.0, end_zoom: 
     return f"zoompan=z='min(zoom+0.0015,{end_zoom})':d={int(duration*25)}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920"
 
 def get_chromatic_aberration() -> str:
-    offset = random.uniform(1, 4)
-    return f"split[main][tmp];[tmp]lutrgb=r=0[chroma];[main][chroma]blend=all_mode=addition:all_opacity=0.6"
+    return "split[main][tmp];[tmp]lutrgb=r=0[chroma];[main][chroma]blend=all_mode=addition:all_opacity=0.6"
 
 def get_vignette_advanced() -> str:
     angle = random.uniform(3.14/5, 3.14/3)

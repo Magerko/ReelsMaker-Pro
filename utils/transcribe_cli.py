@@ -9,7 +9,6 @@
 stderr строками «PROGRESS n», готовый SRT пишется в файл.
 """
 import argparse
-import os
 import sys
 
 WORKER_FLAG = '--transcribe-worker'

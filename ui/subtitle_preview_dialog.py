@@ -184,7 +184,7 @@ class SubtitlePreviewDialog(QDialog):
 
     def pick_color(self, color_type):
         current_color = QColor(self.current_style.get(color_type, '#FFFFFF'))
-        color = QColorDialog.getColor(current_color, self, f"Выберите цвет")
+        color = QColorDialog.getColor(current_color, self, "Выберите цвет")
         if color.isValid():
             self.current_style[color_type] = color.name()
             self.update_preview()

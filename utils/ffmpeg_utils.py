@@ -7,8 +7,6 @@ import platform
 import shlex
 import shutil
 import re
-import tempfile
-import uuid
 from typing import List, Optional, Tuple, Dict, Callable
 import logging
 
@@ -95,10 +93,6 @@ def run_ffmpeg(cmd: List[str], input_file_for_log: str = "input", duration: floa
         process.stdout.close()
         return_code = process.wait()
         if return_code != 0:
-            error_message = (
-                    f"FFmpeg failed with exit code {return_code} for file '{os.path.basename(input_file_for_log)}'.\n"
-                    f"Command: {command_for_log}\n"
-                    "Last lines of output:\n" + "\n".join(output_lines[-15:]))
             raise subprocess.CalledProcessError(return_code, final_cmd, output="\n".join(output_lines),
                                                 stderr="\n".join(output_lines))
         logging.info(f"FFmpeg successfully processed '{os.path.basename(input_file_for_log)}'")
@@ -413,8 +407,8 @@ def process_single(
         cmd.extend(["-i", in_path])
         input_streams.append({"type": "video+audio", "index": 0, "path": in_path})
         has_real_audio = True
-    main_video_stream_label = f"[0:v]"
-    main_audio_stream_label = f"[0:a]" if has_real_audio else None
+    main_video_stream_label = "[0:v]"
+    main_audio_stream_label = "[0:a]" if has_real_audio else None
 
     # Фоновый ролик для разделения экрана. Зацикливаем: залипалки обычно
     # короче исходного видео, а обрывать картинку на середине нельзя.
@@ -531,8 +525,8 @@ def process_single(
 
         style_params = [
             f"Alignment={position_code}",
-            f"MarginL=25",
-            f"MarginR=25",
+            "MarginL=25",
+            "MarginR=25",
             f"MarginV={vertical_margin}",
             "FontName=Arial",
             f"FontSize={font_size}",
@@ -559,15 +553,15 @@ def process_single(
     audio_nodes_to_mix = []
     final_audio_node = None
     if has_real_audio and not mute_audio:
-        vol_node = f"[a_orig_vol]"
+        vol_node = "[a_orig_vol]"
         filter_complex_parts.append(f"{main_audio_stream_label}volume={original_volume}{vol_node}")
         audio_nodes_to_mix.append(vol_node)
     if overlay_audio_stream_label:
-        vol_node = f"[a_over_vol]"
+        vol_node = "[a_over_vol]"
         filter_complex_parts.append(f"{overlay_audio_stream_label}volume={overlay_volume}{vol_node}")
         audio_nodes_to_mix.append(vol_node)
     if len(audio_nodes_to_mix) > 1:
-        mixed_audio_node = f"[a_mixed]"
+        mixed_audio_node = "[a_mixed]"
         filter_complex_parts.append(
             f"{''.join(audio_nodes_to_mix)}amix=inputs={len(audio_nodes_to_mix)}:duration=longest[a_mixed]")
         final_audio_node = mixed_audio_node
@@ -588,7 +582,7 @@ def process_single(
             filter_complex_parts.append(f"{speed_audio_node_in}{audio_filters_str}{new_audio_node}")
             final_audio_node = new_audio_node
     if abs(speed_factor - 1.0) > 1e-5:
-        new_node_label = f"[v_speed]";
+        new_node_label = "[v_speed]";
         filter_complex_parts.append(f"{last_video_node}setpts=PTS/{speed_factor}{new_node_label}")
         last_video_node = new_node_label
     if overlay_stream_label:

@@ -1,6 +1,5 @@
 import os
 import sys
-import random
 import tempfile
 import uuid
 import shutil
@@ -14,7 +13,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QListWidget, QAbstractItemView, QFileDialog, QSpinBox,
     QLineEdit, QMessageBox, QProgressBar, QComboBox,
     QGroupBox, QRadioButton, QButtonGroup, QCheckBox, QSplitter, QListWidgetItem,
-    QTabWidget, QMenu, QFrame, QScrollArea, QInputDialog, QPlainTextEdit, QSlider, QApplication, QDialog
+    QTabWidget, QMenu, QFrame, QScrollArea, QSlider, QApplication, QDialog
 )
 import qtawesome as qta
 
@@ -25,7 +24,7 @@ from utils.constants import (
     SPLIT_LAYOUTS, SPLIT_POSITIONS, SPLIT_CONTENT_TOP, SCENARIOS, RANDOM_FILLER,
     WHISPER_MODELS, WHISPER_LANGUAGES, APP_NAME, APP_VERSION
 )
-from utils.ffmpeg_utils import (generate_preview, get_video_duration, detect_crop_dimensions,
+from utils.ffmpeg_utils import (generate_preview, detect_crop_dimensions,
                                 list_filler_presets, detect_available_codecs,
                                 user_presets_dir)
 from utils.path_utils import resource_path
@@ -247,7 +246,6 @@ class ProcessingWidgetContent(QWidget):
 
         main_tab = QWidget()
         transform_tab = QWidget()
-        effects_tab = QWidget()
         audio_tab = QWidget()
 
         # Каждая вкладка внутри прокрутки: настроек много, а экраны бывают
@@ -268,7 +266,6 @@ class ProcessingWidgetContent(QWidget):
 
         main_tab_layout = QVBoxLayout(main_tab)
         transform_tab_layout = QVBoxLayout(transform_tab)
-        effects_tab_layout = QVBoxLayout(effects_tab)
         audio_tab_layout = QVBoxLayout(audio_tab)
 
         # === MAIN TAB ===
