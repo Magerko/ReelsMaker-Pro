@@ -1,0 +1,111 @@
+import os
+import time
+
+import pytest
+
+from conftest import make_clip, needs_ffmpeg, probe
+from utils.constants import REELS_FORMAT_NAME
+from utils.i18n import set_language
+from workers.report import BatchProgress, BatchReport, FileFailure, describe_error
+
+
+@pytest.fixture(autouse=True)
+def english():
+    set_language("en")
+    yield
+    set_language("en")
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PyQt5.QtCore import QCoreApplication
+    return QCoreApplication.instance() or QCoreApplication([])
+
+
+def make_worker(files, out_dir, **overrides):
+    from workers.worker import Worker
+    params = dict(
+        files=files, filters=[], zoom_mode="static", zoom_static=100, zoom_min=100, zoom_max=100,
+        speed_mode="static", speed_static=100, speed_min=100, speed_max=100,
+        overlay_file=None, overlay_pos="", out_dir=str(out_dir), mute_audio=False,
+        output_format=REELS_FORMAT_NAME, blur_background=False, strip_metadata=True,
+        codec="libx264", subtitle_settings={"mode": "none"}, auto_crop=False,
+        overlay_audio=None, original_volume=100, overlay_volume=100)
+    params.update(overrides)
+    return Worker(**params)
+
+
+def test_report_summary_and_details():
+    report = BatchReport(total=3, succeeded=["a.mp4", "b.mp4"],
+                         failed=[FileFailure("C:/in/c.mp4", "boom")])
+    assert report.summary() == "Succeeded: 2, failed: 1."
+    assert "c.mp4:\nboom" in report.details()
+    assert not report.ok
+
+
+def test_report_cancelled_mentions_skipped():
+    report = BatchReport(total=5, succeeded=["a"], cancelled=True)
+    text = report.summary()
+    assert "Stopped" in text and "Not processed: 4" in text
+
+
+def test_report_is_translated():
+    set_language("ru")
+    assert BatchReport(total=1, succeeded=["a"]).summary() == "Успешно: 1, ошибок: 0."
+
+
+def test_describe_error_uses_ffmpeg_tail():
+    from utils.ffmpeg_utils import FFmpegError
+    text = describe_error(FFmpegError(1, "x.mp4", [f"line {i}" for i in range(30)]))
+    assert "line 29" in text and "line 10" not in text
+
+
+def test_batch_progress_is_overall():
+    progress = BatchProgress(4, prepare_share=0.5)
+    assert progress.percent() == 0
+    progress.finish(0)
+    assert progress.percent() == 25
+    progress.set_prepare(1, 1.0)
+    progress.set_render(1, 0.5)
+    assert progress.percent() == 25 + int(0.75 * 25)
+
+
+@needs_ffmpeg
+def test_failed_file_does_not_stop_batch(qapp, tmp_path):
+    good = make_clip(tmp_path / "good.mp4", seconds=1)
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video")
+    worker = make_worker([str(broken), good], tmp_path / "out")
+    reports, failures = [], []
+    worker.batch_finished.connect(reports.append)
+    worker.file_failed.connect(lambda name, msg: failures.append(name))
+    worker.run()
+
+    report = reports[0]
+    assert len(report.succeeded) == 1 and len(report.failed) == 1
+    assert failures == ["broken.mp4"]
+    assert report.summary() == "Succeeded: 1, failed: 1."
+    assert probe(report.succeeded[0])[:2] == (1080, 1920)
+    # Nothing half-written is left for the broken file.
+    assert sorted(os.listdir(tmp_path / "out")) == ["good_reels.mp4"]
+
+
+@needs_ffmpeg
+def test_stop_kills_running_ffmpeg(qapp, tmp_path):
+    long_clip = make_clip(tmp_path / "long.mp4", seconds=90, size="1920x1080", rate=30)
+    worker = make_worker([long_clip, long_clip], tmp_path / "out",
+                         filters=["Размытие (сильное)", "Шум (сильный)"], blur_background=True)
+    reports = []
+    worker.batch_finished.connect(reports.append)
+    worker.start()
+    time.sleep(2.0)
+    assert worker.isRunning()
+    started = time.monotonic()
+    worker.stop()
+    assert worker.wait(30000), "worker did not stop"
+    assert time.monotonic() - started < 10
+    qapp.processEvents()
+    report = reports[0]
+    assert report.cancelled and not report.succeeded and not report.failed
+    assert not os.listdir(tmp_path / "out")
+    assert worker._temp_dir is None

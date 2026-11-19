@@ -29,6 +29,7 @@ from utils.ffmpeg_utils import (generate_preview, detect_crop_dimensions,
                                 user_presets_dir)
 from utils.path_utils import resource_path
 from utils import links
+from utils.i18n import tr
 from ui.subtitle_preview_dialog import SubtitlePreviewDialog
 
 
@@ -194,6 +195,8 @@ class ProcessingWidgetContent(QWidget):
         self.preview_thread = None
         self.processing_thread = None
         self.last_output_path = None
+        self.last_report = None
+        self.failed_count = 0
         self.init_ui()
 
     def init_ui(self):
@@ -798,7 +801,7 @@ class ProcessingWidgetContent(QWidget):
         self.subs_mode_group.buttonClicked.connect(self.on_subs_mode_changed)
         browse_ol_audio_btn.clicked.connect(self.on_browse_overlay_audio)
         clear_ol_audio_btn.clicked.connect(self.overlay_audio_path_edit.clear)
-        self.process_button.clicked.connect(self.start_processing)
+        self.process_button.clicked.connect(self.on_process_clicked)
 
         self.on_subs_mode_changed()
         self.on_output_format_changed(self.output_format_combo.currentText())
@@ -1140,52 +1143,83 @@ class ProcessingWidgetContent(QWidget):
             }
         )
 
-        self.processing_thread.progress.connect(self.on_prog)
-        self.processing_thread.file_progress.connect(self.on_file_prog)
-        self.processing_thread.finished.connect(self.on_done)
-        self.processing_thread.error.connect(self.on_err)
-        self.processing_thread.file_processing.connect(self.on_file_processing)
-        self.processing_thread.status_update.connect(self.on_status_update)
+        worker = self.processing_thread
+        worker.progress.connect(self.on_prog)
+        worker.batch_progress.connect(self.progress_bar.setValue)
+        worker.status_update.connect(self.on_status_update)
+        worker.file_failed.connect(self.on_file_failed)
+        worker.batch_finished.connect(self.on_batch_finished)
+        # Ссылку на поток отпускаем только по настоящему QThread.finished:
+        # до него воркер ещё дорабатывает и чистит временные файлы.
+        worker.finished.connect(self.on_thread_finished)
 
+        self.failed_count = 0
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat("%p%")
+        self.progress_bar.setTextVisible(True)
         self.progress_label.setText(f"0 / {len(video_files)}")
-        self.status_label.setText("Подготовка...")
+        self.status_label.setText(tr("status.preparing"))
         self.set_controls_enabled(False)
-        self.processing_thread.start()
+        self.set_processing_state(True)
+        worker.start()
+
+    def on_process_clicked(self):
+        if self.processing_thread and self.processing_thread.isRunning():
+            self.stop_processing()
+        else:
+            self.start_processing()
+
+    def stop_processing(self):
+        if self.processing_thread and self.processing_thread.isRunning():
+            self.processing_thread.stop()
+            self.process_button.setEnabled(False)
+            self.status_label.setText(tr("status.stopping"))
+
+    def set_processing_state(self, running):
+        self.process_button.setText(tr("main.stop") if running else tr("main.process"))
+        self.process_button.setEnabled(True)
 
     def on_prog(self, done, total):
-        self.progress_label.setText(f"{done} / {total}")
-        self.progress_bar.setValue(100)
+        text = f"{done} / {total}"
+        if self.failed_count:
+            text += "  " + tr("status.failed_count", count=self.failed_count)
+        self.progress_label.setText(text)
 
-    def on_file_prog(self, percentage):
-        self.progress_bar.setValue(percentage)
-
-    def on_file_processing(self, fname):
-        try:
-            fm = QFontMetrics(self.status_label.font())
-            elided_text = fm.elidedText(f"Обрабатываю: {fname}", Qt.ElideMiddle, self.status_label.width() - 20)
-            self.status_label.setText(elided_text)
-            self.progress_bar.setValue(0)
-        except Exception:
-            self.status_label.setText(f"Обрабатываю: ...{fname[-30:]}")
-            self.progress_bar.setValue(0)
+    def on_file_failed(self, name, message):
+        # Ошибка одного файла не останавливает пакет и не требует ответа:
+        # подробности будут в итоговом отчёте.
+        self.failed_count += 1
+        logging.getLogger(__name__).warning("File failed: %s: %s", name, message)
 
     def on_status_update(self, message: str):
-        self.status_label.setText(message)
+        fm = QFontMetrics(self.status_label.font())
+        self.status_label.setText(
+            fm.elidedText(message, Qt.ElideMiddle, max(100, self.status_label.width() - 20)))
 
-    def on_done(self):
-        if self.processing_thread and not self.processing_thread.isRunning():
-            QMessageBox.information(self, "Готово", "Обработка успешно завершена!")
-        self.set_controls_enabled(True)
-        self.status_label.setText("Готово")
-        self.processing_thread = None
+    def on_batch_finished(self, report):
+        self.progress_bar.setValue(100 if report.ok else self.progress_bar.value())
+        self.status_label.setText(report.summary())
+        self.last_report = report
+        if report.ok:
+            QMessageBox.information(self, tr("report.title_done"), report.summary())
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("report.title_stopped") if report.cancelled and not report.failed
+                           else tr("report.title_problems"))
+        box.setIcon(QMessageBox.Warning if (report.failed or report.fatal) else QMessageBox.Information)
+        box.setText(report.summary())
+        if report.failed:
+            box.setInformativeText(tr("report.see_details"))
+            box.setDetailedText(report.details())
+        box.exec_()
 
-    def on_err(self, msg):
-        QMessageBox.critical(self, "Ошибка обработки", f"Произошла ошибка:\n\n{msg}")
-        self.set_controls_enabled(True)
-        self.status_label.setText("Ошибка")
+    def on_thread_finished(self):
+        thread = self.processing_thread
         self.processing_thread = None
+        if thread is not None:
+            thread.deleteLater()
+        self.set_controls_enabled(True)
+        self.set_processing_state(False)
 
     def on_subtitle_preview(self):
         selected_items = self.video_list_widget.selectedItems()
@@ -1219,6 +1253,7 @@ class VideoUnicApp(QMainWindow):
         super().__init__()
         self.temp_dir = tempfile.mkdtemp(prefix="reels_maker_")
         self.temp_files = []
+        self._close_requested = False
         self.settings = {
             'ffmpeg_path': '',
             'strip_metadata': True,
@@ -1320,20 +1355,27 @@ class VideoUnicApp(QMainWindow):
 
     def closeEvent(self, event):
         proc_thread = self.processing_widget.processing_thread
-        is_running = proc_thread and proc_thread.isRunning()
-        reply = QMessageBox.Yes
-        if is_running:
-            reply = QMessageBox.question(self, 'Подтверждение', "Идет обработка видео. Вы уверены, что хотите выйти?",
-                                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-
-        if reply == QMessageBox.Yes:
-            if is_running:
-                try:
-                    proc_thread.stop()
-                    proc_thread.wait(1000)
-                except Exception as e:
-                    print(f"Error stopping worker thread: {e}")
-            self._cleanup_temp_files()
-            event.accept()
-        else:
+        if proc_thread is not None and proc_thread.isRunning():
+            if not self._close_requested:
+                reply = QMessageBox.question(
+                    self, tr("dialog.confirm"), tr("dialog.quit_while_processing"),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if reply != QMessageBox.Yes:
+                    event.ignore()
+                    return
+                self._close_requested = True
+                # Окно закроется, когда поток действительно завершится: стоп
+                # убивает ffmpeg и распознавание, но воркеру ещё нужно убрать
+                # недописанный файл и временную папку.
+                proc_thread.finished.connect(self.close)
+                self.processing_widget.stop_processing()
             event.ignore()
+            return
+
+        for thread in (self.processing_widget.preview_thread, self.processing_widget.codec_probe):
+            # Короткие потоки: предпросмотр — один кадр, проверка кодеков —
+            # несколько запусков ffmpeg на долю секунды.
+            if thread is not None and thread.isRunning():
+                thread.wait(15000)
+        self._cleanup_temp_files()
+        event.accept()

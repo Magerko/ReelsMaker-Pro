@@ -1,32 +1,66 @@
 from PyQt5.QtCore import QThread, pyqtSignal
+import logging
 import os
 import random
-import subprocess
-import uuid
+import shutil
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import List, Optional, Dict
 
+from utils.cancel import CancelToken, Cancelled
+from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT
 from utils.ffmpeg_utils import process_single, detect_crop_dimensions, pick_random_filler
+from utils.i18n import tr
 from utils.subtitle_utils import extract_audio, generate_srt_from_whisper
-from utils.constants import RANDOM_FILLER
+from workers.report import BatchProgress, BatchReport, FileFailure, describe_error
+
+logger = logging.getLogger(__name__)
+
+
+def output_path_for(in_path: str, out_dir: str, output_format: str) -> str:
+    name_part, _ = os.path.splitext(os.path.basename(in_path))
+    suffix = "_processed" if output_format == ORIGINAL_FORMAT else "_reels"
+    out_path = os.path.join(out_dir, f"{name_part}{suffix}.mp4")
+    if os.path.abspath(in_path) == os.path.abspath(out_path):
+        out_path = os.path.join(out_dir, f"{name_part}{suffix}_output.mp4")
+    return out_path
+
+
+@dataclass
+class Prepared:
+    """То, что готовится к рендеру заранее, пока рендерится предыдущий файл."""
+    crop_filter: Optional[str] = None
+    srt_path: Optional[str] = None
+    temp_files: List[str] = field(default_factory=list)
+
+    def cleanup(self):
+        for path in self.temp_files:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError as error:
+                logger.warning("Cannot remove temp file %s: %s", path, error)
+
 
 class Worker(QThread):
-    progress = pyqtSignal(int, int)
-    file_progress = pyqtSignal(int)
-    finished = pyqtSignal()
-    error = pyqtSignal(str)
-    file_processing = pyqtSignal(str)
-    status_update = pyqtSignal(str)
+    progress = pyqtSignal(int, int)  # обработано файлов, всего
+    batch_progress = pyqtSignal(int)  # общий процент пакета
+    status_update = pyqtSignal(str)  # строка о текущем файле
+    file_failed = pyqtSignal(str, str)  # имя файла, причина
+    batch_finished = pyqtSignal(object)  # BatchReport
 
     def __init__(
             self,
             files: List[str],
             filters: List[str],
             zoom_mode: str,
-            zoom_static: int,  # FIX: Added static zoom value
+            zoom_static: int,
             zoom_min: int,
             zoom_max: int,
             speed_mode: str,
-            speed_static: int,  # FIX: Added static speed value
+            speed_static: int,
             speed_min: int,
             speed_max: int,
             overlay_file: Optional[str],
@@ -52,11 +86,11 @@ class Worker(QThread):
         self.files = list(files)
         self.filters = list(filters)
         self.zoom_mode = zoom_mode
-        self.zoom_static = zoom_static  # FIX: Store static zoom
+        self.zoom_static = zoom_static
         self.zoom_min = zoom_min
         self.zoom_max = zoom_max
         self.speed_mode = speed_mode
-        self.speed_static = speed_static  # FIX: Store static speed
+        self.speed_static = speed_static
         self.speed_min = speed_min
         self.speed_max = speed_max
         self.overlay_file = overlay_file
@@ -77,147 +111,235 @@ class Worker(QThread):
         self.content_on_top = content_on_top
         self.uniquify = uniquify
         self.uniquify_methods = uniquify_methods or {}
-        self._is_running = True
         self.output_paths = []
+        self._cancel = CancelToken()
+        self._temp_dir = None
+        self._progress = None
+        self._status_lock = threading.Lock()
+        self._render_line = ""
+        self._prepare_line = ""
 
     def pick_zoom(self) -> int:
-        # FIX: Correctly return static or dynamic value
         if self.zoom_mode == 'dynamic' and self.zoom_max >= self.zoom_min:
-            try:
-                return random.randint(self.zoom_min, self.zoom_max)
-            except ValueError:
-                return self.zoom_min  # Fallback for dynamic mode
-        return self.zoom_static  # Return the correct static value
+            return random.randint(self.zoom_min, self.zoom_max)
+        return self.zoom_static
 
     def pick_speed(self) -> int:
-        # FIX: Correctly return static or dynamic value
         if self.speed_mode == 'dynamic' and self.speed_max >= self.speed_min:
-            try:
-                return random.randint(self.speed_min, self.speed_max)
-            except ValueError:
-                return self.speed_min  # Fallback for dynamic mode
-        return self.speed_static  # Return the correct static value
+            return random.randint(self.speed_min, self.speed_max)
+        return self.speed_static
 
     def stop(self):
-        self._is_running = False
-        print("Worker stop requested.")
+        """Прерывает текущий ffmpeg и распознавание, а не только следующий файл."""
+        logger.info("Worker stop requested.")
+        self._cancel.cancel()
+
+    @property
+    def is_stopping(self) -> bool:
+        return self._cancel.cancelled
+
+    # --- статус ------------------------------------------------------------
+
+    def _emit_status(self, render_line=None, prepare_line=None):
+        with self._status_lock:
+            if render_line is not None:
+                self._render_line = render_line
+            if prepare_line is not None:
+                self._prepare_line = prepare_line
+            text = self._render_line
+            if self._prepare_line:
+                text = f"{text}  ·  {self._prepare_line}" if text else self._prepare_line
+        self.status_update.emit(text)
+
+    def _emit_progress(self):
+        self.batch_progress.emit(self._progress.percent())
+
+    def _uses_transcription(self) -> bool:
+        return self.subtitle_settings.get("mode") == "whisper"
+
+    # --- подготовка (идёт параллельно с рендером предыдущего файла) ---------
+
+    def _prepare(self, index: int) -> Prepared:
+        token = self._cancel
+        token.raise_if_cancelled()
+        path = self.files[index]
+        total = len(self.files)
+        prepared = Prepared()
+        try:
+            if self.auto_crop:
+                self._emit_status(prepare_line=tr("status.detect_crop", index=index + 1, total=total))
+                prepared.crop_filter = detect_crop_dimensions(path, cancel_token=token)
+
+            mode = self.subtitle_settings.get("mode")
+            if mode == "whisper":
+                stem = f"{index:04d}"
+                audio_path = os.path.join(self._temp_dir, f"{stem}.wav")
+                srt_path = os.path.join(self._temp_dir, f"{stem}.srt")
+                prepared.temp_files += [audio_path, srt_path]
+
+                self._emit_status(prepare_line=tr("status.extract_audio", index=index + 1, total=total))
+                extract_audio(path, audio_path, cancel_token=token)
+
+                def on_progress(percent):
+                    self._progress.set_prepare(index, percent / 100.0)
+                    self._emit_progress()
+                    self._emit_status(prepare_line=tr(
+                        "status.transcribe", index=index + 1, total=total, percent=percent))
+
+                generate_srt_from_whisper(
+                    audio_path=audio_path,
+                    srt_path=srt_path,
+                    model_name=self.subtitle_settings.get("model"),
+                    language=self.subtitle_settings.get("language"),
+                    words_per_line=self.subtitle_settings.get("words_per_line"),
+                    progress_callback=on_progress,
+                    cancel_token=token,
+                )
+                # Звук нужен только распознаванию; на длинном ролике это сотни мегабайт.
+                os.remove(audio_path)
+                prepared.srt_path = srt_path
+            elif mode == "srt_file":
+                srt_path = self.subtitle_settings.get("srt_path")
+                if not srt_path or not os.path.exists(srt_path):
+                    raise FileNotFoundError(tr("error.srt_missing", path=srt_path or ""))
+                prepared.srt_path = srt_path
+        except BaseException:
+            prepared.cleanup()
+            raise
+        finally:
+            self._progress.set_prepare(index, 1.0)
+            self._emit_status(prepare_line="")
+        return prepared
+
+    # --- рендер -------------------------------------------------------------
+
+    def _render(self, index: int, prepared: Prepared, out_path: str):
+        path = self.files[index]
+        name = os.path.basename(path)
+        total = len(self.files)
+
+        def on_progress(percent):
+            self._progress.set_render(index, percent / 100.0)
+            self._emit_progress()
+            self._emit_status(render_line=tr(
+                "status.render", index=index + 1, total=total, name=name, percent=percent))
+
+        on_progress(0)
+        process_single(
+            in_path=path,
+            out_path=out_path,
+            filters=self.filters,
+            zoom_p=self.pick_zoom(),
+            speed_p=self.pick_speed(),
+            overlay_file=self.overlay_file,
+            overlay_pos=self.overlay_pos,
+            output_format=self.output_format,
+            blur_background=self.blur_background,
+            mute_audio=self.mute_audio,
+            strip_metadata=self.strip_metadata,
+            codec=self.codec,
+            srt_path=prepared.srt_path,
+            subtitle_style=self.subtitle_settings.get("style", {}),
+            crop_filter=prepared.crop_filter,
+            overlay_audio_path=self.overlay_audio,
+            original_volume=self.original_volume,
+            overlay_volume=self.overlay_volume,
+            filler_path=(pick_random_filler()
+                         if self.filler_path == RANDOM_FILLER
+                         else self.filler_path),
+            split_content_height=self.split_content_height,
+            content_on_top=self.content_on_top,
+            uniquify=self.uniquify,
+            uniquify_methods=self.uniquify_methods,
+            progress_callback=on_progress,
+            cancel_token=self._cancel,
+        )
+
+    # --- пакет --------------------------------------------------------------
 
     def run(self):
-        total_files = len(self.files)
-        if total_files == 0:
-            self.finished.emit()
-            return
+        report = BatchReport(total=len(self.files))
+        try:
+            self._run_batch(report)
+        except Exception as error:
+            logger.exception("Batch failed")
+            report.fatal = describe_error(error)
+        finally:
+            report.cancelled = self._cancel.cancelled
+            if self._temp_dir:
+                shutil.rmtree(self._temp_dir, ignore_errors=True)
+                self._temp_dir = None
+            logger.info("Batch finished: %d ok, %d failed, cancelled=%s",
+                        len(report.succeeded), len(report.failed), report.cancelled)
+            self.batch_finished.emit(report)
 
+    def _run_batch(self, report: BatchReport):
+        total = len(self.files)
+        if total == 0:
+            return
         try:
             os.makedirs(self.out_dir, exist_ok=True)
-        except OSError as e:
-            self.error.emit(f"Не удалось создать выходную папку: {self.out_dir}\nОшибка: {e}")
-            return
+        except OSError as error:
+            raise OSError(tr("error.out_dir", path=self.out_dir, error=error)) from error
 
-        for i, in_file_path in enumerate(self.files):
-            if not self._is_running:
-                print("Worker stopped.")
-                break
+        # Временные файлы — в системной временной папке, а не рядом с
+        # результатами: при сбое там оставались .wav на сотни мегабайт.
+        self._temp_dir = tempfile.mkdtemp(prefix="reelsmaker_")
+        share = 0.35 if self._uses_transcription() else (0.05 if self.auto_crop else 0.0)
+        self._progress = BatchProgress(total, prepare_share=share)
+        self.batch_progress.emit(0)
 
-            base_name = os.path.basename(in_file_path)
-            name_part, _ = os.path.splitext(base_name)
-            suffix = "_reels" if self.output_format != "Оригинальный" else "_processed"
-            out_file_name = f"{name_part}{suffix}.mp4"
-            out_file_path = os.path.join(self.out_dir, out_file_name)
+        # Подготовка следующего файла (распознавание речи) идёт в отдельном
+        # потоке, пока ffmpeg рендерит текущий: распознавание и кодирование
+        # загружают машину по-разному, и вместе пакет проходит быстрее.
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prepare")
+        futures = {}
+        try:
+            futures[0] = executor.submit(self._prepare, 0)
+            for index, path in enumerate(self.files):
+                if self._cancel.cancelled:
+                    break
+                if index + 1 < total:
+                    futures[index + 1] = executor.submit(self._prepare, index + 1)
+                out_path = output_path_for(path, self.out_dir, self.output_format)
+                prepared = None
+                # Удалять недописанный файл можно только после старта рендера:
+                # до него на этом месте может лежать прошлый удачный результат.
+                rendering = False
+                try:
+                    prepared = futures.pop(index).result()
+                    rendering = True
+                    self._render(index, prepared, out_path)
+                    report.succeeded.append(out_path)
+                    self.output_paths.append(out_path)
+                except Cancelled:
+                    if rendering:
+                        self._remove_partial(out_path)
+                    break
+                except Exception as error:
+                    if rendering:
+                        self._remove_partial(out_path)
+                    if self._cancel.cancelled:
+                        break
+                    logger.exception("Failed to process %s", path)
+                    message = describe_error(error)
+                    report.failed.append(FileFailure(path, message))
+                    self.file_failed.emit(os.path.basename(path), message)
+                finally:
+                    if prepared:
+                        prepared.cleanup()
+                    self._progress.finish(index)
+                    self._emit_progress()
+                    self.progress.emit(len(report.succeeded) + len(report.failed), total)
+        finally:
+            for future in futures.values():
+                future.cancel()
+            executor.shutdown(wait=True)
 
-            if os.path.abspath(in_file_path) == os.path.abspath(out_file_path):
-                alt_out_file_name = f"{name_part}{suffix}_output.mp4"
-                out_file_path = os.path.join(self.out_dir, alt_out_file_name)
-                print(f"Warning: Output path is same as input. Saving to: {alt_out_file_name}")
-
-            self.file_processing.emit(base_name)
-            self.file_progress.emit(0)
-
-            srt_path = None
-            temp_audio_path = None
-            crop_filter = None
-
-            try:
-                if self.auto_crop:
-                    self.status_update.emit("Анализ черных полос...")
-                    crop_filter = detect_crop_dimensions(in_file_path)
-                    self.status_update.emit("Обработка...")
-
-                subtitle_mode = self.subtitle_settings.get("mode")
-                if subtitle_mode == "whisper":
-                    temp_dir = self.out_dir
-                    temp_audio_path = os.path.join(temp_dir, f"{uuid.uuid4()}.wav")
-                    srt_path = os.path.join(temp_dir, f"{uuid.uuid4()}.srt")
-
-                    self.status_update.emit(f"Извлечение аудио из '{base_name}'...")
-                    extract_audio(in_file_path, temp_audio_path)
-
-                    self.status_update.emit("Распознавание речи...")
-                    generate_srt_from_whisper(
-                        audio_path=temp_audio_path,
-                        srt_path=srt_path,
-                        model_name=self.subtitle_settings.get("model"),
-                        language=self.subtitle_settings.get("language"),
-                        words_per_line=self.subtitle_settings.get("words_per_line"),
-                        progress_callback=lambda p: self.status_update.emit(
-                            f"Распознавание речи... {p}%")
-                    )
-                    self.file_processing.emit(base_name)
-                elif subtitle_mode == "srt_file":
-                    srt_path = self.subtitle_settings.get("srt_path")
-                    if not srt_path or not os.path.exists(srt_path):
-                        raise FileNotFoundError(f"Файл субтитров не найден: {srt_path}")
-
-                current_zoom = self.pick_zoom()
-                current_speed = self.pick_speed()
-
-                process_single(
-                    in_path=in_file_path,
-                    out_path=out_file_path,
-                    filters=self.filters,
-                    zoom_p=current_zoom,
-                    speed_p=current_speed,
-                    overlay_file=self.overlay_file,
-                    overlay_pos=self.overlay_pos,
-                    output_format=self.output_format,
-                    blur_background=self.blur_background,
-                    mute_audio=self.mute_audio,
-                    strip_metadata=self.strip_metadata,
-                    codec=self.codec,
-                    srt_path=srt_path,
-                    subtitle_style=self.subtitle_settings.get("style", {}),
-                    crop_filter=crop_filter,
-                    overlay_audio_path=self.overlay_audio,
-                    original_volume=self.original_volume,
-                    overlay_volume=self.overlay_volume,
-                    filler_path=(pick_random_filler()
-                                 if self.filler_path == RANDOM_FILLER
-                                 else self.filler_path),
-                    split_content_height=self.split_content_height,
-                    content_on_top=self.content_on_top,
-                    uniquify=self.uniquify,
-                    uniquify_methods=self.uniquify_methods,
-                    progress_callback=self.file_progress.emit
-                )
-                self.output_paths.append(out_file_path)
-                self.progress.emit(i + 1, total_files)
-
-            except Exception as e:
-                error_msg = f"Ошибка при обработке файла '{base_name}':\n{type(e).__name__}: {e}"
-                if isinstance(e, subprocess.CalledProcessError) and e.output:
-                    error_msg += f"\n\nFFmpeg output:\n{e.output[-500:]}"
-                print(f"Error in worker thread: {error_msg}")
-                self.error.emit(error_msg)
-                continue
-
-            finally:
-                if temp_audio_path and os.path.exists(temp_audio_path):
-                    os.remove(temp_audio_path)
-                if srt_path and subtitle_mode == "whisper" and os.path.exists(srt_path):
-                    os.remove(srt_path)
-
-        if self._is_running:
-            print("Worker finished processing all files.")
-            self.finished.emit()
-        else:
-            print("Worker finished due to stop request.")
+    @staticmethod
+    def _remove_partial(out_path: str):
+        try:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+        except OSError as error:
+            logger.warning("Cannot remove partial output %s: %s", out_path, error)

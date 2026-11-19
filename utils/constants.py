@@ -158,7 +158,8 @@ OVERLAY_POSITIONS = {
 REELS_WIDTH = 1080
 REELS_HEIGHT = 1920
 REELS_FORMAT_NAME = f"Reels/TikTok ({REELS_WIDTH}x{REELS_HEIGHT})"
-OUTPUT_FORMATS = ["Оригинальный", REELS_FORMAT_NAME]
+ORIGINAL_FORMAT = "Оригинальный"
+OUTPUT_FORMATS = [ORIGINAL_FORMAT, REELS_FORMAT_NAME]
 
 # Разделение экрана ("залипалка"): в одной половине кадра — исходное видео,
 # в другой — зацикленный фоновый ролик. Значение словаря — высота панели с

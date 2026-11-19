@@ -19,7 +19,7 @@ needs_ffmpeg = pytest.mark.skipif(not (FFMPEG and FFPROBE), reason="ffmpeg/ffpro
 
 
 def make_clip(path, seconds=2, size="640x360", audio=True, rate=25):
-    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+    cmd = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
            "-f", "lavfi", "-i", f"testsrc=size={size}:rate={rate}:duration={seconds}"]
     if audio:
         cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"]
@@ -27,7 +27,7 @@ def make_clip(path, seconds=2, size="640x360", audio=True, rate=25):
     if audio:
         cmd += ["-c:a", "aac", "-shortest"]
     cmd.append(str(path))
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
     return str(path)
 
 
