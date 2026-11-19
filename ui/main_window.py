@@ -343,6 +343,10 @@ class ProcessingWidgetContent(QWidget):
         self.blur_background_checkbox.setToolTip(tr("format.blur_tip"))
         self.blur_background_checkbox.setEnabled(False)
         ofg_layout.addWidget(self.blur_background_checkbox)
+        self.face_crop_checkbox = QCheckBox(tr("format.face_crop"))
+        self.face_crop_checkbox.setToolTip(tr("format.face_crop_tip"))
+        self.face_crop_checkbox.setEnabled(False)
+        ofg_layout.addWidget(self.face_crop_checkbox)
         ofg_layout.addWidget(QLabel(tr("format.codec")))
         self.codec_combo = QComboBox()
         for label, codec_value in CODECS.items():
@@ -852,6 +856,7 @@ class ProcessingWidgetContent(QWidget):
             'filler_path': self.get_filler_path(),
             'split_content_height': self.split_layout_combo.currentData(),
             'content_on_top': self.split_pos_combo.currentData() == SPLIT_CONTENT_TOP,
+            'face_crop': self.face_crop_checkbox.isChecked(),
         }
 
     def store_subtitle_style(self):
@@ -937,6 +942,8 @@ class ProcessingWidgetContent(QWidget):
         is_reels = self.output_format_combo.currentData() == REELS_FORMAT_NAME
         self.blur_background_checkbox.setEnabled(is_reels)
         if not is_reels: self.blur_background_checkbox.setChecked(False)
+        self.face_crop_checkbox.setEnabled(is_reels)
+        if not is_reels: self.face_crop_checkbox.setChecked(False)
 
     def on_list_menu(self, pos: QPoint):
         menu = QMenu()
@@ -1181,7 +1188,8 @@ class ProcessingWidgetContent(QWidget):
                 'pitch': self.uq_pitch_cb.isChecked(),
                 'speed': self.uq_speed_cb.isChecked(),
                 'encode': self.uq_encode_cb.isChecked(),
-            }
+            },
+            face_crop=self.face_crop_checkbox.isChecked(),
         )
 
         worker = self.processing_thread

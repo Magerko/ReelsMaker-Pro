@@ -9,6 +9,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .face_crop import face_crop_filter
 from .constants import (
     FILTERS, OVERLAY_POSITIONS, REELS_WIDTH, REELS_HEIGHT, REELS_FORMAT_NAME,
 )
@@ -76,6 +77,7 @@ class VideoGraph:
     overlay_label: Optional[str] = None
     overlay_pos: str = ""
     final_format: str = "format=pix_fmts=yuv420p"
+    face_crop: Optional[str] = None
 
     @property
     def is_reels(self) -> bool:
@@ -120,6 +122,9 @@ def build_reels_frame(node: str, graph: VideoGraph) -> str:
     if graph.uses_split_screen:
         return build_split_screen_filter(node, graph.filler_label,
                                          graph.split_content_height, graph.content_on_top)
+    if graph.face_crop:
+        # Кадр целиком из исходника, без полей и фона: окно 9:16 идёт за лицом.
+        return f"{node}{graph.face_crop},scale={target_w}:{target_h},setsar=1[formatted]"
     if graph.blur_background:
         return (
             f"{node}split[original][original_copy];"
@@ -269,6 +274,10 @@ def quality_args(codec: str, quality: int) -> List[str]:
     return ["-preset", "veryfast", "-crf", str(quality)]
 
 
+def _face_crop(keypoints, time_offset: float) -> Optional[str]:
+    return face_crop_filter(keypoints, time_offset) if keypoints else None
+
+
 def build_render_command(
         in_path: str,
         out_path: str,
@@ -293,6 +302,7 @@ def build_render_command(
         unique: Optional[Dict] = None,
         source_duration: float = 0.0,
         has_audio: bool = True,
+        face_keypoints: Optional[Sequence] = None,
 ) -> List[str]:
     """Аргументы ffmpeg (без пути к самому ffmpeg) для обработки одного файла."""
     is_gif_input = in_path.lower().endswith('.gif')
@@ -356,6 +366,7 @@ def build_render_command(
         speed_factor=speed_factor,
         overlay_label=overlay_label,
         overlay_pos=overlay_pos,
+        face_crop=_face_crop(face_keypoints, unique['head'] if unique and not is_gif_input else 0.0),
     )
     parts = build_video_graph("[0:v]", graph)
     audio_parts, audio_out = build_audio_graph(
@@ -405,6 +416,7 @@ def build_preview_command(
         content_on_top: bool = True,
         seek_seconds: float = 0.0,
         subtitle_filter: Optional[str] = None,
+        face_keypoints: Optional[Sequence] = None,
 ) -> List[str]:
     """Аргументы ffmpeg для одного кадра предпросмотра."""
     is_gif_input = in_path.lower().endswith('.gif')
@@ -439,6 +451,7 @@ def build_preview_command(
         overlay_label=overlay_label,
         overlay_pos=overlay_pos,
         final_format="format=rgba",
+        face_crop=_face_crop(face_keypoints, seek_seconds if not is_gif_input else 0.0),
     )
     cmd.extend(["-filter_complex", ";".join(build_video_graph("[0:v]", graph))])
     cmd.extend(["-map", "[vout]", "-vframes", "1", out_path])

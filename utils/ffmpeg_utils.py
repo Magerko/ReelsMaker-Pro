@@ -12,8 +12,9 @@ import logging
 from collections import deque
 
 from .cancel import CancelToken, Cancelled, tracked
-from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, VIDEO_EXTENSIONS
+from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, REELS_FORMAT_NAME, VIDEO_EXTENSIONS
 from .filter_graph import build_preview_command, build_render_command, resolve_filter_templates
+from .face_crop import detect_face_track
 from .subtitle_style import subtitle_filter as build_subtitle_filter
 from .path_utils import resource_path
 
@@ -420,6 +421,7 @@ def process_single(
         uniquify_methods: Optional[Dict] = None,
         progress_callback: Optional[Callable[[int], None]] = None,
         cancel_token: Optional[CancelToken] = None,
+        face_keypoints: Optional[List] = None,
 ):
     # Значения разыгрываются на каждый файл заново. Постоянный набор правок
     # сам становится приметой: по ней вычисляли партии роликов из телеграм-ботов.
@@ -449,6 +451,7 @@ def process_single(
         unique=unique,
         source_duration=duration,
         has_audio=has_audio_stream(in_path),
+        face_keypoints=face_keypoints,
     )
     # Прогресс считается по времени выходного файла, а скорость его меняет.
     output_duration = duration / (speed_p / 100.0) if speed_p > 0 else duration
@@ -471,9 +474,18 @@ def generate_preview(
         content_on_top: bool = True,
         srt_path: Optional[str] = None,
         subtitle_style: Optional[Dict] = None,
+        face_crop: bool = False,
 ):
     duration = get_video_duration(in_path)
     is_gif_input = in_path.lower().endswith('.gif')
+    seek = duration / 2 if duration > 0 and not is_gif_input else 0
+    face_keypoints = None
+    if face_crop and output_format == REELS_FORMAT_NAME and not is_gif_input and not filler_path:
+        # Для кадра хватает секунды вокруг него: весь ролик ради предпросмотра
+        # не просматриваем.
+        face_keypoints = detect_face_track(
+            in_path, FFMPEG_PATH_EFFECTIVE, os.path.dirname(os.path.abspath(out_path)),
+            crop_filter=crop_filter, start=seek, duration=1.0)
     cmd = build_preview_command(
         in_path, out_path,
         filter_templates=resolve_filter_templates(filters, preview=True),
@@ -486,7 +498,8 @@ def generate_preview(
         filler_path=filler_path,
         split_content_height=split_content_height,
         content_on_top=content_on_top,
-        seek_seconds=duration / 2 if duration > 0 and not is_gif_input else 0,
+        seek_seconds=seek,
         subtitle_filter=build_subtitle_filter(srt_path, subtitle_style) if srt_path else None,
+        face_keypoints=face_keypoints,
     )
     run_ffmpeg(cmd, input_file_for_log=in_path)

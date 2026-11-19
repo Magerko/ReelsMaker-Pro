@@ -10,8 +10,11 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Dict
 
 from utils.cancel import CancelToken, Cancelled
-from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT
-from utils.ffmpeg_utils import process_single, detect_crop_dimensions, pick_random_filler
+from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT, REELS_FORMAT_NAME
+from utils.face_crop import detect_face_track
+from utils.ffmpeg_utils import (
+    FFMPEG_PATH_EFFECTIVE, detect_crop_dimensions, get_video_duration, pick_random_filler, process_single,
+)
 from utils.i18n import tr
 from utils.subtitle_style import write_highlight_ass
 from utils.subtitle_utils import extract_audio, generate_srt_from_whisper
@@ -34,6 +37,7 @@ class Prepared:
     """То, что готовится к рендеру заранее, пока рендерится предыдущий файл."""
     crop_filter: Optional[str] = None
     srt_path: Optional[str] = None
+    face_keypoints: Optional[list] = None
     temp_files: List[str] = field(default_factory=list)
 
     def cleanup(self):
@@ -82,6 +86,7 @@ class Worker(QThread):
             content_on_top: bool = True,
             uniquify: bool = False,
             uniquify_methods: dict = None,
+            face_crop: bool = False,
     ):
         super().__init__()
         self.files = list(files)
@@ -112,6 +117,7 @@ class Worker(QThread):
         self.content_on_top = content_on_top
         self.uniquify = uniquify
         self.uniquify_methods = uniquify_methods or {}
+        self.face_crop = face_crop
         self.output_paths = []
         self._cancel = CancelToken()
         self._temp_dir = None
@@ -158,6 +164,34 @@ class Worker(QThread):
     def _uses_transcription(self) -> bool:
         return self.subtitle_settings.get("mode") == "whisper"
 
+    def _uses_face_crop(self, path: str) -> bool:
+        # Разделённый экран и GIF кадрируются по-своему; лицо ищем только для
+        # обычного кадра 9:16 из видео.
+        return (self.face_crop and self.output_format == REELS_FORMAT_NAME and not self.filler_path
+                and not path.lower().endswith('.gif'))
+
+    def _track_face(self, index: int, prepared: Prepared):
+        total = len(self.files)
+
+        def on_progress(percent):
+            self._emit_status(prepare_line=tr("status.face_track", index=index + 1, total=total,
+                                              percent=percent))
+
+        on_progress(0)
+        try:
+            prepared.face_keypoints = detect_face_track(
+                self.files[index], FFMPEG_PATH_EFFECTIVE, self._temp_dir,
+                crop_filter=prepared.crop_filter, duration=get_video_duration(self.files[index]),
+                progress_callback=on_progress, cancel_token=self._cancel)
+        except Cancelled:
+            raise
+        except Exception as error:
+            # Без лица кадр просто останется по центру — это не повод терять файл.
+            logger.warning("Face tracking failed for %s: %s", self.files[index], error)
+        if not prepared.face_keypoints:
+            logger.info("No face track for %s, cropping at the center", self.files[index])
+            prepared.face_keypoints = [(0.0, 0.5)]
+
     # --- подготовка (идёт параллельно с рендером предыдущего файла) ---------
 
     def _prepare(self, index: int) -> Prepared:
@@ -170,6 +204,9 @@ class Worker(QThread):
             if self.auto_crop:
                 self._emit_status(prepare_line=tr("status.detect_crop", index=index + 1, total=total))
                 prepared.crop_filter = detect_crop_dimensions(path, cancel_token=token)
+
+            if self._uses_face_crop(path):
+                self._track_face(index, prepared)
 
             mode = self.subtitle_settings.get("mode")
             if mode == "whisper":
@@ -251,6 +288,7 @@ class Worker(QThread):
             srt_path=prepared.srt_path,
             subtitle_style=self.subtitle_settings.get("style", {}),
             crop_filter=prepared.crop_filter,
+            face_keypoints=prepared.face_keypoints,
             overlay_audio_path=self.overlay_audio,
             original_volume=self.original_volume,
             overlay_volume=self.overlay_volume,
@@ -296,6 +334,8 @@ class Worker(QThread):
         # результатами: при сбое там оставались .wav на сотни мегабайт.
         self._temp_dir = tempfile.mkdtemp(prefix="reelsmaker_")
         share = 0.35 if self._uses_transcription() else (0.05 if self.auto_crop else 0.0)
+        if self.face_crop and self.output_format == REELS_FORMAT_NAME:
+            share = min(0.5, share + 0.15)
         self._progress = BatchProgress(total, prepare_share=share)
         self.batch_progress.emit(0)
 

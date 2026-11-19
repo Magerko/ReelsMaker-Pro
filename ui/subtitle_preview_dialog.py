@@ -48,6 +48,9 @@ class SubtitlePreviewDialog(QDialog):
         super().__init__(parent)
         self.video_path = video_path
         self.preview_params = dict(preview_params or {})
+        # Поиск лица на каждую правку стиля — лишние секунды, а место текста
+        # от кадрирования не зависит.
+        self.preview_params.pop('face_crop', None)
         self.sample_text = sample_text or tr("style.sample_text")
         self.current_style = normalize_style(style, current_language())
         self.temp_dir = tempfile.mkdtemp(prefix="reelsmaker_style_")
