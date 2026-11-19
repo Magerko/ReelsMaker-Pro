@@ -13,9 +13,9 @@ from .constants import (
     FILTERS, OVERLAY_POSITIONS, REELS_WIDTH, REELS_HEIGHT, REELS_FORMAT_NAME,
 )
 
-NO_FILTER = "Нет фильтра"
-RANDOM_FILTER = "Случайный фильтр"
-RANDOM_COLOR_FILTER = "Случ. цвет (яркость/контраст/...)"
+NO_FILTER = "none"
+RANDOM_FILTER = "random"
+RANDOM_COLOR_FILTER = "random_color"
 DEFAULT_OVERLAY_POSITION = "x=(W-w)/2:y=(H-h)/2"
 
 
@@ -39,7 +39,7 @@ def resolve_filter_templates(names: Sequence[str], rng=None, preview: bool = Fal
         resolved = ""
         if name == RANDOM_FILTER:
             if preview:
-                resolved = FILTERS["Сепия"]
+                resolved = FILTERS["sepia"]
             else:
                 # Случайный цвет исключён: его шаблон с подстановками и
                 # без них не разбирается ffmpeg.

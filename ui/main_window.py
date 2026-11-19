@@ -22,14 +22,15 @@ from utils.file_utils import is_video_file, find_videos_in_folder
 from utils.constants import (
     FILTERS, FILTER_GROUPS, OVERLAY_POSITIONS, REELS_FORMAT_NAME, OUTPUT_FORMATS, CODECS,
     SPLIT_LAYOUTS, SPLIT_POSITIONS, SPLIT_CONTENT_TOP, SCENARIOS, RANDOM_FILLER,
-    WHISPER_MODELS, WHISPER_LANGUAGES, APP_NAME, APP_VERSION
+    WHISPER_MODELS, WHISPER_LANGUAGES, APP_NAME, APP_VERSION, REELS_WIDTH, REELS_HEIGHT
 )
 from utils.ffmpeg_utils import (generate_preview, detect_crop_dimensions,
                                 list_filler_presets, detect_available_codecs,
                                 user_presets_dir)
 from utils.path_utils import resource_path
 from utils import links
-from utils.i18n import tr
+from utils.i18n import LANGUAGES, current_language, tr
+from utils.settings_store import load_settings, save_settings
 from ui.subtitle_preview_dialog import SubtitlePreviewDialog
 
 
@@ -115,6 +116,13 @@ class DropListWidget(QListWidget):
         return False
 
 
+def select_data(combo, value):
+    """Выбирает пункт по данным, а не по подписи: подписи зависят от языка."""
+    index = combo.findData(value)
+    if index >= 0:
+        combo.setCurrentIndex(index)
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent=None, current_settings=None):
         super().__init__(parent)
@@ -122,7 +130,7 @@ class SettingsDialog(QDialog):
         self.init_ui()
 
     def init_ui(self):
-        self.setWindowTitle("Настройки")
+        self.setWindowTitle(tr("settings.title"))
         # Жёсткий размер сплющивал поле пути: текст в нём обрезался сверху и
         # снизу. Даём окну расти под содержимое.
         self.setMinimumSize(520, 320)
@@ -137,37 +145,49 @@ class SettingsDialog(QDialog):
         ffmpeg_group = QGroupBox("FFmpeg")
         ffmpeg_layout = QHBoxLayout(ffmpeg_group)
         self.ffmpeg_path_edit = QLineEdit()
-        self.ffmpeg_path_edit.setPlaceholderText("Путь к ffmpeg.exe (необязательно)")
+        self.ffmpeg_path_edit.setPlaceholderText(tr("settings.ffmpeg_placeholder"))
         self.ffmpeg_path_edit.setText(self.current_settings.get('ffmpeg_path', ''))
-        browse_btn = QPushButton("Обзор")
+        browse_btn = QPushButton(tr("common.browse"))
         browse_btn.clicked.connect(self.browse_ffmpeg)
         ffmpeg_layout.addWidget(self.ffmpeg_path_edit)
         ffmpeg_layout.addWidget(browse_btn)
         layout.addWidget(ffmpeg_group)
 
         # Metadata checkbox
-        self.strip_meta_checkbox = QCheckBox("Очистить метаданные при обработке")
+        self.strip_meta_checkbox = QCheckBox(tr("settings.strip_metadata"))
         self.strip_meta_checkbox.setChecked(self.current_settings.get('strip_metadata', True))
         layout.addWidget(self.strip_meta_checkbox)
 
         # Theme selector
         theme_layout = QHBoxLayout()
-        theme_layout.addWidget(QLabel("Тема оформления:"))
+        theme_layout.addWidget(QLabel(tr("settings.theme")))
         self.theme_combo = QComboBox()
-        self.theme_combo.addItems(["Dark", "Light"])
-        self.theme_combo.setCurrentText(self.current_settings.get('theme', 'Dark'))
+        self.theme_combo.addItem(tr("settings.theme_dark"), "Dark")
+        self.theme_combo.addItem(tr("settings.theme_light"), "Light")
+        select_data(self.theme_combo, self.current_settings.get('theme', 'Dark'))
         theme_layout.addWidget(self.theme_combo)
         theme_layout.addStretch()
         layout.addLayout(theme_layout)
+
+        language_layout = QHBoxLayout()
+        language_layout.addWidget(QLabel(tr("settings.language")))
+        self.language_combo = QComboBox()
+        for code, name in LANGUAGES.items():
+            self.language_combo.addItem(name, code)
+        select_data(self.language_combo, self.current_settings.get('language') or current_language())
+        self.language_combo.setToolTip(tr("settings.language_tip"))
+        language_layout.addWidget(self.language_combo)
+        language_layout.addStretch()
+        layout.addLayout(language_layout)
 
         layout.addStretch()
 
         # Buttons
         buttons_layout = QHBoxLayout()
         buttons_layout.addStretch()
-        cancel_btn = QPushButton("Отмена")
+        cancel_btn = QPushButton(tr("common.cancel"))
         cancel_btn.clicked.connect(self.reject)
-        ok_btn = QPushButton("Сохранить")
+        ok_btn = QPushButton(tr("common.save"))
         ok_btn.setObjectName("ok_button")
         ok_btn.clicked.connect(self.accept)
         buttons_layout.addWidget(cancel_btn)
@@ -175,16 +195,19 @@ class SettingsDialog(QDialog):
         layout.addLayout(buttons_layout)
 
     def browse_ffmpeg(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Выберите ffmpeg.exe", "", "Executable Files (*.exe)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("settings.choose_ffmpeg"), "", tr("filter.exe_files"))
         if path:
             self.ffmpeg_path_edit.setText(path)
 
     def get_settings(self):
-        return {
+        settings = dict(self.current_settings)
+        settings.update({
             'ffmpeg_path': self.ffmpeg_path_edit.text(),
             'strip_metadata': self.strip_meta_checkbox.isChecked(),
-            'theme': self.theme_combo.currentText()
-        }
+            'theme': self.theme_combo.currentData(),
+            'language': self.language_combo.currentData(),
+        })
+        return settings
 
 
 class ProcessingWidgetContent(QWidget):
@@ -219,9 +242,9 @@ class ProcessingWidgetContent(QWidget):
 
         # Add buttons
         add_buttons_layout = QHBoxLayout()
-        btn_add = QPushButton("Добавить видео")
-        btn_folder = QPushButton("Добавить папку")
-        btn_clear = QPushButton("Очистить")
+        btn_add = QPushButton(tr("main.add_videos"))
+        btn_folder = QPushButton(tr("main.add_folder"))
+        btn_clear = QPushButton(tr("main.clear"))
         add_buttons_layout.addWidget(btn_add)
         add_buttons_layout.addWidget(btn_folder)
         add_buttons_layout.addWidget(btn_clear)
@@ -232,7 +255,7 @@ class ProcessingWidgetContent(QWidget):
         self.video_list_widget.customContextMenuRequested.connect(self.on_list_menu)
         self.left_panel.addWidget(self.video_list_widget)
 
-        dnd_label = QLabel("Перетащите файлы или папки сюда")
+        dnd_label = QLabel(tr("main.drop_hint"))
         dnd_label.setObjectName("dnd_label")
         dnd_label.setAlignment(Qt.AlignCenter)
         self.left_panel.addWidget(dnd_label)
@@ -261,11 +284,11 @@ class ProcessingWidgetContent(QWidget):
             area.setWidget(page)
             tab_widget.addTab(area, title)
 
-        add_scrollable_tab(main_tab, "Меню")
-        add_scrollable_tab(transform_tab, "Трансформация")
+        add_scrollable_tab(main_tab, tr("tab.main"))
+        add_scrollable_tab(transform_tab, tr("tab.transform"))
         # Вкладка «Наложение» убрана: разделение экрана и субтитры переехали на
         # первую, а баннер — к трансформациям.
-        add_scrollable_tab(audio_tab, "Аудио")
+        add_scrollable_tab(audio_tab, tr("tab.audio"))
 
         main_tab_layout = QVBoxLayout(main_tab)
         transform_tab_layout = QVBoxLayout(transform_tab)
@@ -277,38 +300,40 @@ class ProcessingWidgetContent(QWidget):
         density_row = QHBoxLayout()
         density_row.setSpacing(16)
 
-        density_row.addWidget(QLabel("Сценарий:"))
+        density_row.addWidget(QLabel(tr("main.scenario")))
         self.scenario_combo = QComboBox()
         for name in SCENARIOS:
-            self.scenario_combo.addItem(name)
+            self.scenario_combo.addItem(tr(f"scenario.{name}"), name)
         self.scenario_combo.setToolTip(
-            "Готовый набор значений под площадку. Дальше можно ничего не трогать.")
+            tr("main.scenario_tip"))
         density_row.addWidget(self.scenario_combo, 1)
 
         main_tab_layout.addLayout(density_row)
 
-        self.output_format_group = QGroupBox("Формат и кодирование")
+        self.output_format_group = QGroupBox(tr("format.group"))
 
         self.output_format_group.setToolTip(
 
 
-            "Размер кадра, кодек и заливка полей.\n\nReels/TikTok приводит видео к 1080x1920. Размытый фон заполняет чёрные поля размытой копией кадра.")
+            tr("format.group_tip"))
         ofg_layout = QVBoxLayout(self.output_format_group)
-        ofg_layout.addWidget(QLabel("Формат вывода:"))
+        ofg_layout.addWidget(QLabel(tr("format.output")))
         self.output_format_combo = QComboBox()
-        self.output_format_combo.addItems(OUTPUT_FORMATS)
-        self.output_format_combo.currentTextChanged.connect(self.on_output_format_changed)
+        for format_id in OUTPUT_FORMATS:
+            self.output_format_combo.addItem(
+                tr(f"format.{format_id}", width=REELS_WIDTH, height=REELS_HEIGHT), format_id)
+        self.output_format_combo.currentIndexChanged.connect(self.on_output_format_changed)
         ofg_layout.addWidget(self.output_format_combo)
-        self.blur_background_checkbox = QCheckBox("Размыть фон")
-        self.blur_background_checkbox.setToolTip("Заполняет черные полосы размытой версией видео (только для Reels)")
+        self.blur_background_checkbox = QCheckBox(tr("format.blur"))
+        self.blur_background_checkbox.setToolTip(tr("format.blur_tip"))
         self.blur_background_checkbox.setEnabled(False)
         ofg_layout.addWidget(self.blur_background_checkbox)
-        ofg_layout.addWidget(QLabel("Видеокодек:"))
+        ofg_layout.addWidget(QLabel(tr("format.codec")))
         self.codec_combo = QComboBox()
         for label, codec_value in CODECS.items():
             # Значение храним в данных пункта: подпись меняется после проверки.
             self.codec_combo.addItem(label, codec_value)
-        self.codec_combo.setToolTip("Проверка доступных кодеков...")
+        self.codec_combo.setToolTip(tr("format.codec_checking"))
         ofg_layout.addWidget(self.codec_combo)
 
         # Какие кодировщики реально работают, выясняем в фоне: каждая проверка
@@ -318,19 +343,19 @@ class ProcessingWidgetContent(QWidget):
         self.codec_probe.start()
         main_tab_layout.addWidget(self.output_format_group)
 
-        preview_group = QGroupBox("Предпросмотр")
+        preview_group = QGroupBox(tr("preview.group"))
 
         preview_group.setToolTip(
 
 
-            "Кадр из середины видео со всеми применёнными настройками.\n\nПоказывает результат до обработки всей подборки.")
+            tr("preview.group_tip"))
         preview_layout = QVBoxLayout(preview_group)
-        self.preview_label = QLabel("Выберите видео и нажмите 'Обновить'")
+        self.preview_label = QLabel(tr("preview.hint"))
         self.preview_label.setObjectName("previewLabel")
         self.preview_label.setAlignment(Qt.AlignCenter)
         self.preview_label.setMinimumHeight(220)
         preview_layout.addWidget(self.preview_label)
-        self.preview_button = QPushButton("Обновить предпросмотр")
+        self.preview_button = QPushButton(tr("preview.refresh"))
         preview_layout.addWidget(self.preview_button)
         # Предпросмотр и группы первого уровня добавляются ниже, после того как
         # они созданы: разделение экрана и субтитры собираются на первой
@@ -338,22 +363,22 @@ class ProcessingWidgetContent(QWidget):
         self.preview_group = preview_group
 
         # === TRANSFORM TAB ===
-        self.crop_group = QGroupBox("Обрезка")
+        self.crop_group = QGroupBox(tr("crop.group"))
         self.crop_group.setToolTip(
 
-            "Убирает чёрные поля по краям исходника.\n\nГраницы определяются автоматически по нескольким секундам в середине.")
+            tr("crop.group_tip"))
         crop_layout = QVBoxLayout(self.crop_group)
-        self.auto_crop_checkbox = QCheckBox("Обрезать черные полосы (интеллектуально)")
-        self.auto_crop_checkbox.setToolTip("Автоматически определяет и обрезает киношные черные полосы в видео")
+        self.auto_crop_checkbox = QCheckBox(tr("crop.auto"))
+        self.auto_crop_checkbox.setToolTip(tr("crop.auto_tip"))
         crop_layout.addWidget(self.auto_crop_checkbox)
         transform_tab_layout.addWidget(self.crop_group)
 
-        self.filter_group = QGroupBox("Фильтры")
+        self.filter_group = QGroupBox(tr("filters.group"))
 
         self.filter_group.setToolTip(
 
 
-            "Можно отметить несколько — применятся один за другим, сверху вниз.\n\nКлик по названию переключает фильтр.")
+            tr("filters.group_tip"))
         f_lay = QVBoxLayout(self.filter_group)
         self.filter_list = QListWidget()
         # Галочки вместо выделения: несколько фильтров можно было выбрать и
@@ -363,7 +388,7 @@ class ProcessingWidgetContent(QWidget):
         # размером в двенадцать пикселей — лишняя работа для человека.
         self.filter_list.itemClicked.connect(self.on_filter_clicked)
         for group_name, names in FILTER_GROUPS:
-            header = QListWidgetItem(group_name.upper())
+            header = QListWidgetItem(tr(f"filter_group.{group_name}").upper())
             header.setFlags(Qt.NoItemFlags)
             font = header.font()
             font.setWeight(QFont.Bold)
@@ -377,7 +402,7 @@ class ProcessingWidgetContent(QWidget):
             for name in names:
                 if name not in FILTERS:
                     continue
-                item = QListWidgetItem("    " + name)
+                item = QListWidgetItem("    " + tr(f"filter.{name}"))
                 item.setData(Qt.UserRole, name)
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Unchecked)
@@ -385,54 +410,38 @@ class ProcessingWidgetContent(QWidget):
         self.filter_list.setMinimumHeight(300)
         f_lay.addWidget(self.filter_list)
 
-        clear_filters_btn = QPushButton("Снять все фильтры")
+        clear_filters_btn = QPushButton(tr("filters.clear"))
         clear_filters_btn.clicked.connect(self.clear_filters)
         f_lay.addWidget(clear_filters_btn)
         transform_tab_layout.addWidget(self.filter_group)
 
-        self.uniquify_group = QGroupBox("Уникализация")
+        self.uniquify_group = QGroupBox(tr("uniq.group"))
         self.uniquify_group.setCheckable(True)
         self.uniquify_group.setChecked(False)
         self.uniquify_group.setToolTip(
-            "Незаметные изменения, свои для каждого файла.\n\n"
-            "Меняют отпечаток файла и звука. Отражение, поворот и цвет сюда не "
-            "входят намеренно: модели поиска копий обучают на этих же "
-            "преобразованиях, поэтому они на них не реагируют — их держите "
-            "среди фильтров, когда нужен именно вид.\n\n"
-            "Никакой набор правок не заменяет переработку содержания: "
-            "площадки оценивают оригинальность отдельно от совпадения кадров.")
+            tr("uniq.group_tip"))
         uq_layout = QVBoxLayout(self.uniquify_group)
         uq_layout.setSpacing(10)
 
-        self.uq_trim_cb = QCheckBox("Срезать начало и конец")
+        self.uq_trim_cb = QCheckBox(tr("uniq.trim"))
         self.uq_trim_cb.setChecked(True)
         self.uq_trim_cb.setToolTip(
-            "Убирает 0,1–0,4 с в начале и 0,15–0,6 с в конце, каждый раз по-разному.\n\n"
-            "Сдвигает всю временную нарезку, по которой строится отпечаток.\n"
-            "Глубже в первую секунду не режем: она удерживает зрителя.")
+            tr("uniq.trim_tip"))
 
-        self.uq_pitch_cb = QCheckBox("Сдвигать тон звука")
+        self.uq_pitch_cb = QCheckBox(tr("uniq.pitch"))
         self.uq_pitch_cb.setChecked(True)
         self.uq_pitch_cb.setToolTip(
-            "Сдвиг до 0,6% — на слух не различить.\n\n"
-            "Единственный приём с прямым подтверждением в исследованиях: "
-            "звуковые отпечатки устойчивы к сжатию и шуму, но не переносят "
-            "изменения тона и темпа.")
+            tr("uniq.pitch_tip"))
 
-        self.uq_speed_cb = QCheckBox("Менять скорость на ±3%")
+        self.uq_speed_cb = QCheckBox(tr("uniq.speed"))
         self.uq_speed_cb.setChecked(False)
         self.uq_speed_cb.setToolTip(
-            "Растягивает или сжимает видео и звук вместе.\n\n"
-            "Задевает и картинку, и звук. До 4% незаметно; выше начинает "
-            "слышаться неестественный темп речи.\n"
-            "Не сочетается с ручной настройкой скорости — она важнее.")
+            tr("uniq.speed_tip"))
 
-        self.uq_encode_cb = QCheckBox("Своё качество сжатия")
+        self.uq_encode_cb = QCheckBox(tr("uniq.encode"))
         self.uq_encode_cb.setChecked(True)
         self.uq_encode_cb.setToolTip(
-            "Каждый раз своё качество (CRF 19–23) и свой размер группы кадров.\n\n"
-            "Меняет каждый байт файла, на картинке не сказывается. "
-            "Само по себе обходит только сверку по хешу файла.")
+            tr("uniq.encode_tip"))
 
         for cb in (self.uq_trim_cb, self.uq_pitch_cb,
                    self.uq_speed_cb, self.uq_encode_cb):
@@ -440,16 +449,16 @@ class ProcessingWidgetContent(QWidget):
 
         transform_tab_layout.addWidget(self.uniquify_group)
 
-        self.zoom_group = QGroupBox("Zoom (приближение)")
+        self.zoom_group = QGroupBox(tr("zoom.group"))
 
         self.zoom_group.setToolTip(
 
 
-            "Приближение кадра в процентах.\n\nДиапазон задаёт случайное значение для каждого файла.")
+            tr("zoom.group_tip"))
         zg_lay = QVBoxLayout(self.zoom_group)
         z_mode = QHBoxLayout()
-        self.zoom_static_radio = QRadioButton("Статическое (%):")
-        self.zoom_dynamic_radio = QRadioButton("Диапазон (%):")
+        self.zoom_static_radio = QRadioButton(tr("common.static_percent"))
+        self.zoom_dynamic_radio = QRadioButton(tr("common.range_percent"))
         self.zoom_static_radio.setChecked(True)
         self.zoom_button_group = QButtonGroup()
         self.zoom_button_group.addButton(self.zoom_static_radio)
@@ -477,25 +486,25 @@ class ProcessingWidgetContent(QWidget):
         self.zoom_max_spin = QSpinBox()
         self.zoom_max_spin.setRange(50, 300)
         self.zoom_max_spin.setValue(120)
-        zdd_lay.addWidget(QLabel("Мин:"))
+        zdd_lay.addWidget(QLabel(tr("common.min")))
         zdd_lay.addWidget(self.zoom_min_spin)
-        zdd_lay.addWidget(QLabel("Макс:"))
+        zdd_lay.addWidget(QLabel(tr("common.max")))
         zdd_lay.addWidget(self.zoom_max_spin)
         zdd_lay.addStretch()
         zg_lay.addWidget(self.zoom_dynamic_widget)
         self.zoom_dynamic_widget.setVisible(False)
         transform_tab_layout.addWidget(self.zoom_group)
 
-        self.speed_group = QGroupBox("Скорость")
+        self.speed_group = QGroupBox(tr("speed.group"))
 
         self.speed_group.setToolTip(
 
 
-            "Ускорение или замедление видео вместе со звуком.\n\nДиапазон задаёт случайное значение для каждого файла.")
+            tr("speed.group_tip"))
         sp_lay = QVBoxLayout(self.speed_group)
         sp_mode = QHBoxLayout()
-        self.speed_static_radio = QRadioButton("Статическое (%):")
-        self.speed_dynamic_radio = QRadioButton("Диапазон (%):")
+        self.speed_static_radio = QRadioButton(tr("common.static_percent"))
+        self.speed_dynamic_radio = QRadioButton(tr("common.range_percent"))
         self.speed_static_radio.setChecked(True)
         self.speed_button_group = QButtonGroup()
         self.speed_button_group.addButton(self.speed_static_radio)
@@ -523,9 +532,9 @@ class ProcessingWidgetContent(QWidget):
         self.speed_max_spin = QSpinBox()
         self.speed_max_spin.setRange(50, 200)
         self.speed_max_spin.setValue(110)
-        sdy2.addWidget(QLabel("Мин:"))
+        sdy2.addWidget(QLabel(tr("common.min")))
         sdy2.addWidget(self.speed_min_spin)
-        sdy2.addWidget(QLabel("Макс:"))
+        sdy2.addWidget(QLabel(tr("common.max")))
         sdy2.addWidget(self.speed_max_spin)
         sdy2.addStretch()
         sp_lay.addWidget(self.speed_dynamic_widget)
@@ -534,38 +543,36 @@ class ProcessingWidgetContent(QWidget):
         transform_tab_layout.addStretch()
 
         # === EFFECTS TAB ===
-        self.split_group = QGroupBox("Разделение экрана (залипалка)")
+        self.split_group = QGroupBox(tr("split.group"))
         self.split_group.setToolTip(
 
-            "Кадр делится на две панели: ваш контент и зацикленное фоновое видео.\n\nТребуется формат Reels/TikTok.")
+            tr("split.group_tip"))
         self.split_group.setCheckable(True)
         self.split_group.setChecked(False)
         split_lay = QVBoxLayout(self.split_group)
 
 
         row_filler = QHBoxLayout()
-        row_filler.addWidget(QLabel("Залипалка:"))
+        row_filler.addWidget(QLabel(tr("split.filler")))
         self.filler_combo = QComboBox()
-        self.filler_combo.addItem("Случайная — разная для каждого видео", RANDOM_FILLER)
+        self.filler_combo.addItem(tr("split.random"), RANDOM_FILLER)
         for preset in list_filler_presets():
             self.filler_combo.addItem(os.path.splitext(os.path.basename(preset))[0], preset)
-        self.filler_combo.addItem("Свой файл...", "")
+        self.filler_combo.addItem(tr("split.custom"), "")
         row_filler.addWidget(self.filler_combo, 1)
 
         # Библиотека пополняется своей папкой рядом с настройками: та, что в
         # поставке, лежит внутри программы и очищается при обновлении.
-        self.filler_folder_btn = QPushButton("Папка залипалок")
-        self.filler_folder_btn.setToolTip(
-            "Открывает папку, куда можно положить свои ролики. Они появятся "
-            "в списке после перезапуска и будут участвовать в случайном выборе.")
+        self.filler_folder_btn = QPushButton(tr("split.folder"))
+        self.filler_folder_btn.setToolTip(tr("split.folder_tip"))
         self.filler_folder_btn.clicked.connect(self.on_open_filler_folder)
         row_filler.addWidget(self.filler_folder_btn)
         split_lay.addLayout(row_filler)
 
         row_custom = QHBoxLayout()
         self.filler_path_edit = QLineEdit()
-        self.filler_path_edit.setPlaceholderText("Путь к своему видео...")
-        self.filler_browse_btn = QPushButton("Обзор")
+        self.filler_path_edit.setPlaceholderText(tr("split.custom_placeholder"))
+        self.filler_browse_btn = QPushButton(tr("common.browse"))
         row_custom.addWidget(self.filler_path_edit)
         row_custom.addWidget(self.filler_browse_btn)
         self.filler_custom_widget = QWidget()
@@ -574,64 +581,67 @@ class ProcessingWidgetContent(QWidget):
         split_lay.addWidget(self.filler_custom_widget)
 
         row_split_layout = QHBoxLayout()
-        row_split_layout.addWidget(QLabel("Пропорции:"))
+        row_split_layout.addWidget(QLabel(tr("split.layout")))
         self.split_layout_combo = QComboBox()
-        for layout_name in SPLIT_LAYOUTS:
-            self.split_layout_combo.addItem(layout_name, SPLIT_LAYOUTS[layout_name])
+        for layout_name, content_height in SPLIT_LAYOUTS.items():
+            self.split_layout_combo.addItem(
+                tr(f"split.layout_{layout_name}", content=content_height,
+                   filler=REELS_HEIGHT - content_height), content_height)
         row_split_layout.addWidget(self.split_layout_combo, 1)
         split_lay.addLayout(row_split_layout)
 
         row_split_order = QHBoxLayout()
-        row_split_order.addWidget(QLabel("Порядок:"))
+        row_split_order.addWidget(QLabel(tr("split.order")))
         self.split_pos_combo = QComboBox()
         for position in SPLIT_POSITIONS:
-            self.split_pos_combo.addItem(position)
+            self.split_pos_combo.addItem(tr(f"split.{position}"), position)
         row_split_order.addWidget(self.split_pos_combo, 1)
         split_lay.addLayout(row_split_order)
 
         main_tab_layout.addWidget(self.split_group)
 
-        self.overlay_group = QGroupBox("Наложение (баннер)")
+        self.overlay_group = QGroupBox(tr("overlay.group"))
 
         self.overlay_group.setToolTip(
 
 
-            "Картинка поверх видео: водяной знак, логотип, рамка.\n\nПоддерживаются PNG, JPG и GIF.")
+            tr("overlay.group_tip"))
         ov_lay = QVBoxLayout(self.overlay_group)
         row_ol = QHBoxLayout()
         self.overlay_path = QLineEdit()
-        self.overlay_path.setPlaceholderText("Путь к файлу PNG, JPG, GIF...")
-        btn_ol = QPushButton("Обзор")
+        self.overlay_path.setPlaceholderText(tr("overlay.placeholder"))
+        btn_ol = QPushButton(tr("common.browse"))
         btn_clear_ol = QPushButton("X")
         btn_clear_ol.setFixedWidth(30)
-        btn_clear_ol.setToolTip("Очистить поле наложения")
-        row_ol.addWidget(QLabel("Файл:"))
+        btn_clear_ol.setToolTip(tr("overlay.clear_tip"))
+        row_ol.addWidget(QLabel(tr("common.file")))
         row_ol.addWidget(self.overlay_path)
         row_ol.addWidget(btn_ol)
         row_ol.addWidget(btn_clear_ol)
         ov_lay.addLayout(row_ol)
         row_pos = QHBoxLayout()
-        row_pos.addWidget(QLabel("Расположение:"))
+        row_pos.addWidget(QLabel(tr("overlay.position")))
         self.overlay_pos_combo = QComboBox()
-        for pos in OVERLAY_POSITIONS: self.overlay_pos_combo.addItem(pos)
-        self.overlay_pos_combo.setCurrentText("Середина-Центр")
+        for pos in OVERLAY_POSITIONS:
+            self.overlay_pos_combo.addItem(tr(f"position.{pos}"), pos)
+        select_data(self.overlay_pos_combo, "middle_center")
         row_pos.addWidget(self.overlay_pos_combo)
         row_pos.addStretch()
         ov_lay.addLayout(row_pos)
         transform_tab_layout.addWidget(self.overlay_group)
 
-        self.subs_group = QGroupBox("Субтитры")
+        self.subs_group = QGroupBox(tr("subs.group"))
 
         self.subs_group.setToolTip(
 
 
-            "Из готового файла SRT или распознанные автоматически.\n\nПри первом распознавании модель скачивается из интернета.")
+            tr("subs.group_tip"))
         subs_main_layout = QVBoxLayout(self.subs_group)
         self.subs_mode_group = QButtonGroup()
         subs_mode_layout = QHBoxLayout()
-        self.subs_off_radio = QRadioButton("Выключены")
-        self.subs_from_file_radio = QRadioButton("Из файла SRT")
-        self.subs_generate_radio = QRadioButton("Сгенерировать (Whisper)")
+        self.subs_off_radio = QRadioButton(tr("subs.off"))
+        self.subs_from_file_radio = QRadioButton(tr("subs.from_file"))
+        self.subs_generate_radio = QRadioButton(tr("subs.generate"))
         self.subs_off_radio.setChecked(True)
         self.subs_mode_group.addButton(self.subs_off_radio)
         self.subs_mode_group.addButton(self.subs_from_file_radio)
@@ -644,9 +654,9 @@ class ProcessingWidgetContent(QWidget):
         subs_file_layout = QHBoxLayout(self.subs_file_widget)
         subs_file_layout.setContentsMargins(0, 5, 0, 0)
         self.subs_srt_path = QLineEdit()
-        self.subs_srt_path.setPlaceholderText("Путь к файлу .srt")
-        btn_browse_srt = QPushButton("Обзор")
-        subs_file_layout.addWidget(QLabel("Файл:"))
+        self.subs_srt_path.setPlaceholderText(tr("subs.srt_placeholder"))
+        btn_browse_srt = QPushButton(tr("common.browse"))
+        subs_file_layout.addWidget(QLabel(tr("common.file")))
         subs_file_layout.addWidget(self.subs_srt_path)
         subs_file_layout.addWidget(btn_browse_srt)
         subs_main_layout.addWidget(self.subs_file_widget)
@@ -655,21 +665,23 @@ class ProcessingWidgetContent(QWidget):
         subs_whisper_layout.setContentsMargins(0, 5, 0, 5)
         subs_whisper_layout.setSpacing(10)
         whisper_row1 = QHBoxLayout()
-        whisper_row1.addWidget(QLabel("Модель:"))
+        whisper_row1.addWidget(QLabel(tr("subs.model")))
         self.subs_model_combo = QComboBox()
         self.subs_model_combo.addItems(WHISPER_MODELS)
         self.subs_model_combo.setCurrentText("base")
         whisper_row1.addWidget(self.subs_model_combo)
         subs_whisper_layout.addLayout(whisper_row1)
         whisper_row2 = QHBoxLayout()
-        whisper_row2.addWidget(QLabel("Язык:"))
+        whisper_row2.addWidget(QLabel(tr("subs.language")))
         self.subs_lang_combo = QComboBox()
-        self.subs_lang_combo.addItems(WHISPER_LANGUAGES)
-        self.subs_lang_combo.setCurrentText("Russian")
+        for code in WHISPER_LANGUAGES:
+            self.subs_lang_combo.addItem(tr(f"lang.{code}"), code)
+        # По умолчанию — язык интерфейса: чаще всего человек снимает на нём же.
+        select_data(self.subs_lang_combo, current_language())
         whisper_row2.addWidget(self.subs_lang_combo)
         subs_whisper_layout.addLayout(whisper_row2)
         whisper_row3 = QHBoxLayout()
-        whisper_row3.addWidget(QLabel("Слов в строке:"))
+        whisper_row3.addWidget(QLabel(tr("subs.words_per_line")))
         self.subs_words_spin = QSpinBox()
         self.subs_words_spin.setRange(1, 10)
         self.subs_words_spin.setValue(4)
@@ -679,13 +691,13 @@ class ProcessingWidgetContent(QWidget):
         subs_main_layout.addWidget(self.subs_whisper_widget)
 
         common_style_layout = QHBoxLayout()
-        common_style_layout.addWidget(QLabel("Размер (pt):"))
+        common_style_layout.addWidget(QLabel(tr("subs.size")))
         self.subs_size_spin = QSpinBox()
         self.subs_size_spin.setRange(10, 100)
         self.subs_size_spin.setValue(36)
         common_style_layout.addWidget(self.subs_size_spin)
 
-        self.subs_preview_btn = QPushButton("Предпросмотр стиля")
+        self.subs_preview_btn = QPushButton(tr("subs.style_button"))
         self.subs_preview_btn.clicked.connect(self.on_subtitle_preview)
         self.subs_preview_btn.setEnabled(False)
         common_style_layout.addWidget(self.subs_preview_btn)
@@ -697,41 +709,41 @@ class ProcessingWidgetContent(QWidget):
         main_tab_layout.addStretch()
 
         # === AUDIO TAB ===
-        self.mute_group = QGroupBox("Управление звуком")
+        self.mute_group = QGroupBox(tr("audio.group"))
         self.mute_group.setToolTip(
 
-            "Громкость оригинальной дорожки и её отключение.")
+            tr("audio.group_tip"))
         mute_layout = QVBoxLayout(self.mute_group)
-        self.mute_checkbox = QCheckBox("Удалить оригинальный звук из видео")
+        self.mute_checkbox = QCheckBox(tr("audio.mute"))
         mute_layout.addWidget(self.mute_checkbox)
 
         orig_vol_layout = QHBoxLayout()
         self.orig_vol_slider = QSlider(Qt.Horizontal)
         self.orig_vol_slider.setRange(0, 150)
         self.orig_vol_slider.setValue(100)
-        self.orig_vol_label = QLabel("Громкость оригинала: 100%")
-        self.orig_vol_slider.valueChanged.connect(lambda v: self.orig_vol_label.setText(f"Громкость оригинала: {v}%"))
+        self.orig_vol_label = QLabel(tr("audio.original_volume", value=100))
+        self.orig_vol_slider.valueChanged.connect(lambda v: self.orig_vol_label.setText(tr("audio.original_volume", value=v)))
         self.mute_checkbox.toggled.connect(lambda c: self.orig_vol_slider.setDisabled(c))
         orig_vol_layout.addWidget(self.orig_vol_label)
         orig_vol_layout.addWidget(self.orig_vol_slider)
         mute_layout.addLayout(orig_vol_layout)
         audio_tab_layout.addWidget(self.mute_group)
 
-        self.overlay_audio_group = QGroupBox("Наложение аудио")
+        self.overlay_audio_group = QGroupBox(tr("audio.overlay_group"))
 
         self.overlay_audio_group.setToolTip(
 
 
-            "Фоновая музыка или озвучка поверх оригинального звука.\n\nГромкость обеих дорожек настраивается отдельно.")
+            tr("audio.overlay_group_tip"))
         overlay_audio_layout = QVBoxLayout(self.overlay_audio_group)
 
         ol_audio_path_layout = QHBoxLayout()
         self.overlay_audio_path_edit = QLineEdit()
-        self.overlay_audio_path_edit.setPlaceholderText("Путь к аудиофайлу (MP3, WAV...)")
-        browse_ol_audio_btn = QPushButton("Обзор")
+        self.overlay_audio_path_edit.setPlaceholderText(tr("audio.overlay_placeholder"))
+        browse_ol_audio_btn = QPushButton(tr("common.browse"))
         clear_ol_audio_btn = QPushButton("X")
         clear_ol_audio_btn.setFixedWidth(30)
-        ol_audio_path_layout.addWidget(QLabel("Файл:"))
+        ol_audio_path_layout.addWidget(QLabel(tr("common.file")))
         ol_audio_path_layout.addWidget(self.overlay_audio_path_edit)
         ol_audio_path_layout.addWidget(browse_ol_audio_btn)
         ol_audio_path_layout.addWidget(clear_ol_audio_btn)
@@ -741,8 +753,8 @@ class ProcessingWidgetContent(QWidget):
         self.over_vol_slider = QSlider(Qt.Horizontal)
         self.over_vol_slider.setRange(0, 150)
         self.over_vol_slider.setValue(100)
-        self.over_vol_label = QLabel("Громкость наложения: 100%")
-        self.over_vol_slider.valueChanged.connect(lambda v: self.over_vol_label.setText(f"Громкость наложения: {v}%"))
+        self.over_vol_label = QLabel(tr("audio.overlay_volume", value=100))
+        self.over_vol_slider.valueChanged.connect(lambda v: self.over_vol_label.setText(tr("audio.overlay_volume", value=v)))
         over_vol_layout.addWidget(self.over_vol_label)
         over_vol_layout.addWidget(self.over_vol_slider)
         overlay_audio_layout.addLayout(over_vol_layout)
@@ -753,7 +765,7 @@ class ProcessingWidgetContent(QWidget):
         audio_tab_layout.addStretch()
 
         # === BOTTOM CONTROLS ===
-        self.process_button = QPushButton("Обработать")
+        self.process_button = QPushButton(tr("main.process"))
         self.process_button.setObjectName("process_button")
         self.process_button.setFixedHeight(44)
         self.progress_label = QLabel("")
@@ -768,10 +780,7 @@ class ProcessingWidgetContent(QWidget):
 
         self.watermark_label = QLabel()
         self.watermark_label.setText(
-            f'Больше программ в Telegram-канале: '
-            f'<a href="{links.TELEGRAM}">@magerdev1</a>'
-            f' · <a href="{links.DONATE}">поддержать</a>'
-            f' · <a href="{links.DONATE_UAH}">в гривнах</a>')
+            tr("main.footer", telegram=links.TELEGRAM, donate=links.DONATE, donate_uah=links.DONATE_UAH))
         self.watermark_label.setTextFormat(Qt.RichText)
         self.watermark_label.setOpenExternalLinks(True)
         self.watermark_label.setAlignment(Qt.AlignCenter)
@@ -804,7 +813,7 @@ class ProcessingWidgetContent(QWidget):
         self.process_button.clicked.connect(self.on_process_clicked)
 
         self.on_subs_mode_changed()
-        self.on_output_format_changed(self.output_format_combo.currentText())
+        self.on_output_format_changed()
         self.on_zoom_mode_changed()
         self.on_speed_mode_changed()
         self.video_list_widget.files_dropped.connect(self.refresh_video_list_display)
@@ -823,17 +832,17 @@ class ProcessingWidgetContent(QWidget):
         self.subs_whisper_widget.setVisible(is_generate)
 
     def on_browse_srt(self):
-        fs, _ = QFileDialog.getOpenFileName(self, "Выберите файл субтитров", "", "SRT Files (*.srt)")
+        fs, _ = QFileDialog.getOpenFileName(self, tr("subs.choose_file"), "", tr("filter.srt_files"))
         if fs: self.subs_srt_path.setText(fs)
 
     def on_browse_overlay_audio(self):
-        fs, _ = QFileDialog.getOpenFileName(self, "Выберите аудиофайл", "", "Audio Files (*.mp3 *.wav *.m4a *.aac)")
+        fs, _ = QFileDialog.getOpenFileName(self, tr("audio.choose_file"), "", tr("filter.audio_files"))
         if fs: self.overlay_audio_path_edit.setText(fs)
 
     def on_update_preview(self):
         selected_items = self.video_list_widget.selectedItems()
         if not selected_items:
-            QMessageBox.warning(self, "Видео не выбрано", "Пожалуйста, выберите видео из списка для предпросмотра.")
+            QMessageBox.warning(self, tr("preview.no_video_title"), tr("preview.no_video"))
             return
 
         in_path = selected_items[0].data(Qt.UserRole)
@@ -841,12 +850,12 @@ class ProcessingWidgetContent(QWidget):
 
         crop_filter = None
         if self.auto_crop_checkbox.isChecked():
-            self.preview_label.setText("Анализ кадра для обрезки...")
+            self.preview_label.setText(tr("preview.detecting_crop"))
             QApplication.processEvents()
             try:
                 crop_filter = detect_crop_dimensions(in_path)
             except Exception as e:
-                self.on_preview_error(f"Не удалось определить размеры обрезки: {e}")
+                self.on_preview_error(tr("preview.crop_failed", error=e))
                 return
 
         params = {
@@ -855,16 +864,16 @@ class ProcessingWidgetContent(QWidget):
             'filters': self.selected_filters(),
             'zoom_p': self.zoom_static_spin.value(),
             'overlay_file': self.overlay_path.text().strip() or None,
-            'overlay_pos': self.overlay_pos_combo.currentText(),
-            'output_format': self.output_format_combo.currentText(),
+            'overlay_pos': self.overlay_pos_combo.currentData(),
+            'output_format': self.output_format_combo.currentData(),
             'blur_background': self.blur_background_checkbox.isChecked(),
             'crop_filter': crop_filter,
             'filler_path': self.get_filler_path(),
             'split_content_height': self.split_layout_combo.currentData(),
-            'content_on_top': self.split_pos_combo.currentText() == SPLIT_CONTENT_TOP
+            'content_on_top': self.split_pos_combo.currentData() == SPLIT_CONTENT_TOP
         }
         self.set_controls_enabled(False)
-        self.preview_label.setText("Генерация предпросмотра...")
+        self.preview_label.setText(tr("preview.generating"))
         self.parent_window.temp_files.append(temp_preview_path)
 
         self.preview_thread = PreviewWorker(params)
@@ -878,12 +887,12 @@ class ProcessingWidgetContent(QWidget):
             self.preview_label.setPixmap(
                 pixmap.scaled(self.preview_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
         else:
-            self.preview_label.setText("Ошибка: файл предпросмотра не найден")
+            self.preview_label.setText(tr("preview.file_missing"))
         self.set_controls_enabled(True)
 
     def on_preview_error(self, error_msg):
-        self.preview_label.setText("Ошибка генерации предпросмотра")
-        QMessageBox.critical(self, "Ошибка предпросмотра", f"Не удалось создать предпросмотр:\n\n{error_msg}")
+        self.preview_label.setText(tr("preview.failed_short"))
+        QMessageBox.critical(self, tr("preview.failed_title"), tr("preview.failed", error=error_msg))
         self.set_controls_enabled(True)
 
     def set_controls_enabled(self, enabled):
@@ -891,15 +900,15 @@ class ProcessingWidgetContent(QWidget):
         self.preview_button.setEnabled(enabled)
         self.video_list_widget.setEnabled(enabled)
 
-    def on_output_format_changed(self, format_text):
-        is_reels = (format_text == REELS_FORMAT_NAME)
+    def on_output_format_changed(self, *_):
+        is_reels = self.output_format_combo.currentData() == REELS_FORMAT_NAME
         self.blur_background_checkbox.setEnabled(is_reels)
         if not is_reels: self.blur_background_checkbox.setChecked(False)
 
     def on_list_menu(self, pos: QPoint):
         menu = QMenu()
-        act_del = menu.addAction("Удалить выделенное")
-        act_clear = menu.addAction("Очистить список")
+        act_del = menu.addAction(tr("list.delete_selected"))
+        act_clear = menu.addAction(tr("list.clear"))
         chosen = menu.exec_(self.video_list_widget.viewport().mapToGlobal(pos))
         if chosen == act_del:
             selected_items = self.video_list_widget.selectedItems()
@@ -951,12 +960,12 @@ class ProcessingWidgetContent(QWidget):
 
     def apply_scenario(self):
         """Заполнить настройки под выбранную площадку одним действием."""
-        preset = SCENARIOS.get(self.scenario_combo.currentText(), {})
+        preset = SCENARIOS.get(self.scenario_combo.currentData(), {})
         if not preset:
             return
 
         if 'output_format' in preset:
-            self.output_format_combo.setCurrentText(preset['output_format'])
+            select_data(self.output_format_combo, preset["output_format"])
         if 'blur_background' in preset and self.blur_background_checkbox.isEnabled():
             self.blur_background_checkbox.setChecked(preset['blur_background'])
         if 'auto_crop' in preset:
@@ -975,7 +984,7 @@ class ProcessingWidgetContent(QWidget):
     def on_codecs_detected(self, availability):
         if not availability:
             self.codec_combo.setToolTip(
-                "Не удалось проверить кодеки. Если аппаратный не заработает, выберите CPU.")
+                tr("format.codec_check_failed"))
             return
 
         model = self.codec_combo.model()
@@ -990,7 +999,7 @@ class ProcessingWidgetContent(QWidget):
             item = model.item(index)
             if item is not None:
                 item.setEnabled(False)
-            self.codec_combo.setItemText(index, f"{label} — нет поддержки")
+            self.codec_combo.setItemText(index, tr("format.codec_unsupported", label=label))
 
         if working and self.codec_combo.currentIndex() not in working:
             self.codec_combo.setCurrentIndex(working[0])
@@ -998,13 +1007,11 @@ class ProcessingWidgetContent(QWidget):
         hardware = [self.codec_combo.itemText(i) for i in working
                     if not self.codec_combo.itemText(i).startswith("CPU")]
         if hardware:
-            self.codec_combo.setToolTip("Аппаратное ускорение доступно: " + ", ".join(hardware))
+            self.codec_combo.setToolTip(tr("format.codec_hw_available", codecs=", ".join(hardware)))
         else:
             # Частая причина - не отсутствие видеокарты, а устаревший драйвер:
             # свежие сборки ffmpeg требуют более новую версию NVENC API.
-            self.codec_combo.setToolTip(
-                "Аппаратное ускорение недоступно, обработка идёт на процессоре.\n"
-                "Если видеокарта есть, обычно помогает обновление её драйвера.")
+            self.codec_combo.setToolTip(tr("format.codec_hw_unavailable"))
 
     def on_filler_choice_changed(self):
         # Пустые данные у пункта означают "Свой файл..."
@@ -1017,7 +1024,7 @@ class ProcessingWidgetContent(QWidget):
         try:
             os.makedirs(folder, exist_ok=True)
         except Exception as error:
-            QMessageBox.warning(self, "Не удалось открыть папку", str(error))
+            QMessageBox.warning(self, tr("split.folder_failed"), str(error))
             return
         if sys.platform.startswith('win'):
             os.startfile(folder)
@@ -1028,8 +1035,8 @@ class ProcessingWidgetContent(QWidget):
 
     def on_browse_filler(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Выберите видео для залипалки", "",
-            "Видео (*.mp4 *.mov *.avi *.mkv *.flv *.wmv);;Все файлы (*)")
+            self, tr("split.choose_file"), "",
+            tr("filter.video_files"))
         if path:
             self.filler_path_edit.setText(path)
 
@@ -1040,13 +1047,13 @@ class ProcessingWidgetContent(QWidget):
         return self.filler_combo.currentData() or self.filler_path_edit.text().strip() or None
 
     def on_select_overlay(self):
-        overlay_filter = "Файлы наложения (*.png *.jpg *.jpeg *.bmp *.gif);;Все файлы (*)"
-        fs, _ = QFileDialog.getOpenFileNames(self, "Выберите файл для наложения (PNG, JPG, GIF)", "", overlay_filter)
+        overlay_filter = tr("filter.overlay_files")
+        fs, _ = QFileDialog.getOpenFileNames(self, tr("overlay.choose_file"), "", overlay_filter)
         if fs: self.overlay_path.setText(fs[0])
 
     def on_add_files(self):
-        file_filter = "Видео и GIF (*.mp4 *.mov *.avi *.mkv *.flv *.wmv *.gif);;Все файлы (*)"
-        fs, _ = QFileDialog.getOpenFileNames(self, "Выберите видео или GIF", "", file_filter)
+        file_filter = tr("filter.video_gif_files")
+        fs, _ = QFileDialog.getOpenFileNames(self, tr("main.choose_videos"), "", file_filter)
         if not fs: return
         added = False
         for f in fs:
@@ -1058,7 +1065,7 @@ class ProcessingWidgetContent(QWidget):
         if added: self.refresh_video_list_display()
 
     def on_add_folder(self):
-        fol = QFileDialog.getExistingDirectory(self, "Выберите папку", "")
+        fol = QFileDialog.getExistingDirectory(self, tr("main.choose_folder"), "")
         if not fol: return
         vs = find_videos_in_folder(fol, include_gifs=True)
         added = False
@@ -1090,9 +1097,9 @@ class ProcessingWidgetContent(QWidget):
     def start_processing(self):
         video_files = [self.video_list_widget.item(i).data(Qt.UserRole) for i in range(self.video_list_widget.count())]
         if not video_files:
-            QMessageBox.warning(self, "Нет файлов", "Добавьте хотя бы один видео или GIF файл.")
+            QMessageBox.warning(self, tr("main.no_files_title"), tr("main.no_files"))
             return
-        out_dir = QFileDialog.getExistingDirectory(self, "Выберите папку для сохранения результатов")
+        out_dir = QFileDialog.getExistingDirectory(self, tr("main.choose_output"))
         if not out_dir: return
 
         subtitle_settings = {"mode": "none"}
@@ -1102,7 +1109,7 @@ class ProcessingWidgetContent(QWidget):
         elif self.subs_generate_radio.isChecked():
             subtitle_settings["mode"] = "whisper"
             subtitle_settings["model"] = self.subs_model_combo.currentText()
-            subtitle_settings["language"] = self.subs_lang_combo.currentText()
+            subtitle_settings["language"] = self.subs_lang_combo.currentData()
             subtitle_settings["words_per_line"] = self.subs_words_spin.value()
 
         subtitle_settings["style"] = {"font_size": self.subs_size_spin.value()}
@@ -1119,10 +1126,10 @@ class ProcessingWidgetContent(QWidget):
             speed_min=self.speed_min_spin.value(),
             speed_max=self.speed_max_spin.value(),
             overlay_file=self.overlay_path.text().strip() or None,
-            overlay_pos=self.overlay_pos_combo.currentText(),
+            overlay_pos=self.overlay_pos_combo.currentData(),
             out_dir=out_dir,
             mute_audio=self.mute_checkbox.isChecked(),
-            output_format=self.output_format_combo.currentText(),
+            output_format=self.output_format_combo.currentData(),
             blur_background=self.blur_background_checkbox.isChecked(),
             strip_metadata=self.parent_window.settings.get('strip_metadata', True),
             codec=self.codec_combo.currentData() or "libx264",
@@ -1133,7 +1140,7 @@ class ProcessingWidgetContent(QWidget):
             overlay_volume=self.over_vol_slider.value(),
             filler_path=self.get_filler_path(),
             split_content_height=self.split_layout_combo.currentData(),
-            content_on_top=self.split_pos_combo.currentText() == SPLIT_CONTENT_TOP,
+            content_on_top=self.split_pos_combo.currentData() == SPLIT_CONTENT_TOP,
             uniquify=self.uniquify_group.isChecked(),
             uniquify_methods={
                 'trim': self.uq_trim_cb.isChecked(),
@@ -1224,7 +1231,7 @@ class ProcessingWidgetContent(QWidget):
     def on_subtitle_preview(self):
         selected_items = self.video_list_widget.selectedItems()
         if not selected_items:
-            QMessageBox.warning(self, "Нет видео", "Выберите видео для предпросмотра субтитров")
+            QMessageBox.warning(self, tr("preview.no_video_title"), tr("subs.no_video"))
             return
 
         video_path = selected_items[0].data(Qt.UserRole)
@@ -1233,13 +1240,11 @@ class ProcessingWidgetContent(QWidget):
         if self.subs_from_file_radio.isChecked():
             srt_path = self.subs_srt_path.text()
             if not srt_path or not os.path.exists(srt_path):
-                QMessageBox.warning(self, "Нет SRT", "Укажите корректный файл субтитров .srt")
+                QMessageBox.warning(self, tr("subs.no_srt_title"), tr("subs.no_srt"))
                 return
 
         if not srt_path:
-            QMessageBox.warning(self, "Режим не поддерживается",
-                              "Предпросмотр доступен только для режима 'Из файла SRT'.\n"
-                              "Сначала сгенерируйте субтитры или укажите готовый .srt файл.")
+            QMessageBox.warning(self, tr("subs.preview_unsupported_title"), tr("subs.preview_unsupported"))
             return
 
         dialog = SubtitlePreviewDialog(video_path, srt_path, self)
@@ -1257,8 +1262,11 @@ class VideoUnicApp(QMainWindow):
         self.settings = {
             'ffmpeg_path': '',
             'strip_metadata': True,
-            'theme': 'Dark'
+            'theme': 'Dark',
+            'language': current_language(),
         }
+        # Сохранённое поверх умолчаний: раньше настройки жили до закрытия окна.
+        self.settings.update(load_settings())
         self.init_ui()
 
     def init_ui(self):
@@ -1302,7 +1310,7 @@ class VideoUnicApp(QMainWindow):
         self.settings_btn.setObjectName("settings_btn")
         self.settings_btn.setIcon(qta.icon('fa5s.cog', color='#a3a3a3'))
         self.settings_btn.setFixedSize(40, 40)
-        self.settings_btn.setToolTip("Настройки")
+        self.settings_btn.setToolTip(tr("settings.title"))
         self.settings_btn.clicked.connect(self.show_settings_dialog)
 
         header_layout.addWidget(title)
@@ -1315,16 +1323,25 @@ class VideoUnicApp(QMainWindow):
         self.processing_widget = ProcessingWidgetContent(self)
         self.main_layout.addWidget(self.processing_widget)
 
-        self.apply_stylesheet("Dark")
+        self.apply_stylesheet(self.settings.get('theme', 'Dark'))
 
     def show_settings_dialog(self):
         dialog = SettingsDialog(self, self.settings)
         if dialog.exec_() == QDialog.Accepted:
             new_settings = dialog.get_settings()
             old_theme = self.settings.get('theme', 'Dark')
+            old_language = self.settings.get('language')
             self.settings = new_settings
+            self.save_settings()
             if new_settings['theme'] != old_theme:
                 self.apply_stylesheet(new_settings['theme'])
+            if new_settings.get('language') != old_language:
+                # Подписи собираются при построении окна; перестраивать его на
+                # ходу значит потерять список файлов и выбранные настройки.
+                QMessageBox.information(self, tr("settings.title"), tr("settings.language_restart"))
+
+    def save_settings(self):
+        save_settings(self.settings)
 
     def apply_stylesheet(self, mode):
         QApplication.setStyle('Fusion')

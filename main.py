@@ -1,6 +1,7 @@
 import sys
 import os
 import ctypes
+from PyQt5.QtCore import QLibraryInfo, QLocale, QTranslator
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtGui import QIcon
 import logging
@@ -11,7 +12,9 @@ sys.path.insert(0, project_root)
 from ui.main_window import VideoUnicApp
 from utils.constants import APP_NAME, APP_VERSION
 from utils.ffmpeg_utils import FFMPEG_PATH_EFFECTIVE
+from utils.i18n import current_language, language_from_locale, set_language
 from utils.path_utils import resource_path, user_data_dir
+from utils.settings_store import load_settings
 
 
 def set_app_user_model_id(app_id):
@@ -42,6 +45,21 @@ def setup_logging():
     )
 
 
+def setup_language(app):
+    # Язык выбирается до построения окна: подписи берутся при создании виджетов.
+    saved = load_settings().get('language')
+    set_language(saved or language_from_locale(QLocale.system().name()))
+    logging.info("Interface language: %s", current_language())
+
+    # Стандартные кнопки Qt (Yes/No, Cancel, Show Details) переводит сам Qt.
+    # Для упрощённого китайского в поставке PyQt5 файла нет — остаётся английский.
+    translator = QTranslator(app)
+    qt_locale = {'ru': 'ru', 'uk': 'uk'}.get(current_language())
+    if qt_locale and translator.load(f"qtbase_{qt_locale}",
+                                     QLibraryInfo.location(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(translator)
+
+
 def main():
     setup_logging()
     logging.info(f"{APP_NAME} {APP_VERSION} started.")
@@ -49,6 +67,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
+    setup_language(app)
 
     icon_path = resource_path(os.path.join('resources', 'icon.png'))
     if os.path.exists(icon_path):

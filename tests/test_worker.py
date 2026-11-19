@@ -94,7 +94,7 @@ def test_failed_file_does_not_stop_batch(qapp, tmp_path):
 def test_stop_kills_running_ffmpeg(qapp, tmp_path):
     long_clip = make_clip(tmp_path / "long.mp4", seconds=90, size="1920x1080", rate=30)
     worker = make_worker([long_clip, long_clip], tmp_path / "out",
-                         filters=["Размытие (сильное)", "Шум (сильный)"], blur_background=True)
+                         filters=["blur_strong", "noise_strong"], blur_background=True)
     reports = []
     worker.batch_finished.connect(reports.append)
     worker.start()

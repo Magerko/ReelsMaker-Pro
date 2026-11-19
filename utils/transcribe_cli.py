@@ -13,11 +13,16 @@ import sys
 
 WORKER_FLAG = '--transcribe-worker'
 
+# Интерфейс передаёт коды ISO 639-1. Названия остались для совместимости с
+# прежними версиями, где в настройках хранилось слово, а не код: немецкий и
+# остальные языки из списка тогда до модели не доходили.
 LANGUAGE_CODES = {
     'русский': 'ru', 'russian': 'ru',
     'английский': 'en', 'english': 'en',
     'украинский': 'uk', 'ukrainian': 'uk',
+    'german': 'de', 'french': 'fr', 'spanish': 'es', 'italian': 'it', 'chinese': 'zh',
 }
+AUTO_LANGUAGE = ('', 'auto', 'auto-detect')
 
 
 def _emit(kind, value):
@@ -40,7 +45,7 @@ def run(args):
     model = WhisperModel(args.model, device='cpu', compute_type='int8')
 
     language = None
-    if args.language and args.language != 'Auto-detect':
+    if args.language and args.language.lower() not in AUTO_LANGUAGE:
         language = LANGUAGE_CODES.get(args.language.lower(), args.language.lower())
 
     _emit('STAGE', 'transcribing')

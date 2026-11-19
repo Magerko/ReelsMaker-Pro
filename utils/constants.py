@@ -7,87 +7,69 @@ VIDEO_EXTENSIONS = ['.mp4', '.mov', '.avi', '.mkv', '.flv', '.wmv']
 GIF_EXTENSIONS = ['.gif']
 VALID_INPUT_EXTENSIONS = VIDEO_EXTENSIONS + GIF_EXTENSIONS
 
+# Ключи словарей ниже — идентификаторы, а не подписи: подписи берутся из
+# переводов (filter.<ключ>, position.<ключ> и т. д.), поэтому смена языка
+# интерфейса не ломает сохранённые настройки и логику.
 FILTERS = {
-    "Нет фильтра": "",
-    "Случ. цвет (яркость/контраст/...)": "eq=brightness={br}:contrast={ct}:saturation={sat},hue=h={hue}",
-    "Черно-белое": "hue=s=0",
-    "Сепия": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131:0",
-    "Инверсия": "negate",
-    "Размытие (легкое)": "gblur=sigma=2",
-    "Размытие (сильное)": "gblur=sigma=10",
-    "Отразить по горизонтали": "hflip",
-    "Отразить по вертикали": "vflip",
-    "Пикселизация": "scale=iw/10:ih/10,scale=iw*10:ih*10:flags=neighbor",
-    "VHS (шум, сдвиг)": "chromashift=1:1,noise=alls=20:allf=t+u",
-    "Повыш. контрастность": "eq=contrast=1.5",
-    "Пониж. контрастность": "eq=contrast=0.7",
-    "Повыш. насыщенность": "eq=saturation=1.5",
-    "Пониж. насыщенность": "eq=saturation=0.5",
-    "Повыш. яркость": "eq=brightness=0.15",
-    "Пониж. яркость": "eq=brightness=-0.15",
-    "Холодный фильтр": "curves=b='0/0 0.4/0.5 1/1':g='0/0 0.4/0.4 1/1'",
-    "Теплый фильтр": "curves=r='0/0 0.4/0.5 1/1':g='0/0 0.6/0.6 1/1'",
-    "Виньетка": "vignette=PI/4",
-    "Виньетка (сильная)": "vignette=PI/3",
-    "Искажение линз": "lenscorrection=k1=-0.227:k2=-0.022",
-    "RGB сдвиг": "chromashift=cbh=-2:crh=2",
-    "Шум/зерно": "noise=alls=12:allf=t",
-    "Шум (сильный)": "noise=alls=25:allf=t+u",
-    "Резкость": "unsharp=5:5:1.0:5:5:0.0",
-    "Мягкий фокус": "smartblur=1.5:-0.35",
-    "Cyan-Magenta": "colorbalance=rs=.3:gs=-.1:bs=-.2",
-    "Orange-Teal": "colorbalance=rs=.15:bs=-.15",
-    "Случайный фильтр": "RANDOM_PLACEHOLDER"
+    "none": "",
+    "random_color": "eq=brightness={br}:contrast={ct}:saturation={sat},hue=h={hue}",
+    "grayscale": "hue=s=0",
+    "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131:0",
+    "invert": "negate",
+    "blur_light": "gblur=sigma=2",
+    "blur_strong": "gblur=sigma=10",
+    "hflip": "hflip",
+    "vflip": "vflip",
+    "pixelate": "scale=iw/10:ih/10,scale=iw*10:ih*10:flags=neighbor",
+    "vhs": "chromashift=1:1,noise=alls=20:allf=t+u",
+    "contrast_up": "eq=contrast=1.5",
+    "contrast_down": "eq=contrast=0.7",
+    "saturation_up": "eq=saturation=1.5",
+    "saturation_down": "eq=saturation=0.5",
+    "brightness_up": "eq=brightness=0.15",
+    "brightness_down": "eq=brightness=-0.15",
+    "cold": "curves=b='0/0 0.4/0.5 1/1':g='0/0 0.4/0.4 1/1'",
+    "warm": "curves=r='0/0 0.4/0.5 1/1':g='0/0 0.6/0.6 1/1'",
+    "vignette": "vignette=PI/4",
+    "vignette_strong": "vignette=PI/3",
+    "lens": "lenscorrection=k1=-0.227:k2=-0.022",
+    "rgb_shift": "chromashift=cbh=-2:crh=2",
+    "noise": "noise=alls=12:allf=t",
+    "noise_strong": "noise=alls=25:allf=t+u",
+    "sharpen": "unsharp=5:5:1.0:5:5:0.0",
+    "soft_focus": "smartblur=1.5:-0.35",
+    "cyan_magenta": "colorbalance=rs=.3:gs=-.1:bs=-.2",
+    "orange_teal": "colorbalance=rs=.15:bs=-.15",
+    "random": "RANDOM_PLACEHOLDER",
 }
 
 # Порядок групп задаёт порядок в списке: тридцать фильтров подряд глазом не
 # охватить, разбитые по смыслу — охватываются.
 FILTER_GROUPS = (
-    ("Цвет", [
-        "Случ. цвет (яркость/контраст/...)",
-        "Черно-белое",
-        "Сепия",
-        "Инверсия",
-        "Холодный фильтр",
-        "Теплый фильтр",
-        "Cyan-Magenta",
-        "Orange-Teal",
+    ("color", [
+        "random_color", "grayscale", "sepia", "invert", "cold", "warm",
+        "cyan_magenta", "orange_teal",
     ]),
-    ("Яркость и контраст", [
-        "Повыш. контрастность",
-        "Пониж. контрастность",
-        "Повыш. насыщенность",
-        "Пониж. насыщенность",
-        "Повыш. яркость",
-        "Пониж. яркость",
+    ("brightness", [
+        "contrast_up", "contrast_down", "saturation_up", "saturation_down",
+        "brightness_up", "brightness_down",
     ]),
-    ("Резкость и размытие", [
-        "Резкость",
-        "Мягкий фокус",
-        "Размытие (легкое)",
-        "Размытие (сильное)",
+    ("sharpness", [
+        "sharpen", "soft_focus", "blur_light", "blur_strong",
     ]),
-    ("Плёнка и шум", [
-        "VHS (шум, сдвиг)",
-        "Шум/зерно",
-        "Шум (сильный)",
-        "RGB сдвиг",
-        "Виньетка",
-        "Виньетка (сильная)",
+    ("film", [
+        "vhs", "noise", "noise_strong", "rgb_shift", "vignette", "vignette_strong",
     ]),
-    ("Геометрия", [
-        "Отразить по горизонтали",
-        "Отразить по вертикали",
-        "Искажение линз",
-        "Пикселизация",
+    ("geometry", [
+        "hflip", "vflip", "lens", "pixelate",
     ]),
-    ("Особые", [
-        "Случайный фильтр",
+    ("special", [
+        "random",
     ]),
 )
 
 SUBTITLE_PRESETS = {
-    "Классический": {
+    "classic": {
         "font": "Arial",
         "size": 36,
         "color": "#FFFFFF",
@@ -97,7 +79,7 @@ SUBTITLE_PRESETS = {
         "bold": False,
         "position": 2
     },
-    "Жирный TikTok": {
+    "tiktok": {
         "font": "Arial Black",
         "size": 42,
         "color": "#FFFFFF",
@@ -107,7 +89,7 @@ SUBTITLE_PRESETS = {
         "bold": True,
         "position": 5
     },
-    "Неон": {
+    "neon": {
         "font": "Impact",
         "size": 40,
         "color": "#00FF00",
@@ -117,7 +99,7 @@ SUBTITLE_PRESETS = {
         "bold": False,
         "position": 2
     },
-    "Минимализм": {
+    "minimal": {
         "font": "Calibri",
         "size": 32,
         "color": "#F0F0F0",
@@ -127,7 +109,7 @@ SUBTITLE_PRESETS = {
         "bold": False,
         "position": 2
     },
-    "YouTube стиль": {
+    "youtube": {
         "font": "Roboto",
         "size": 38,
         "color": "#FFFFFF",
@@ -144,34 +126,34 @@ AUDIO_PITCH_RANGE = (0.95, 1.05)
 CROP_RANDOM_OFFSET = 20
 
 OVERLAY_POSITIONS = {
-    "Верх-Лево": "x=20:y=70",
-    "Верх-Центр": "x=(W-w)/2:y=10",
-    "Верх-Право": "x=W-w-10:y=10",
-    "Середина-Лево": "x=10:y=(H-h)/2",
-    "Середина-Центр": "x=(W-w)/2:y=(H-h)/2",
-    "Середина-Право": "x=W-w-10:y=(H-h)/2",
-    "Низ-Лево": "x=10:y=H-h-10",
-    "Низ-Центр": "x=(W-w)/2:y=H-h-10",
-    "Низ-Право": "x=W-w-10:y=H-h-10"
+    "top_left": "x=20:y=70",
+    "top_center": "x=(W-w)/2:y=10",
+    "top_right": "x=W-w-10:y=10",
+    "middle_left": "x=10:y=(H-h)/2",
+    "middle_center": "x=(W-w)/2:y=(H-h)/2",
+    "middle_right": "x=W-w-10:y=(H-h)/2",
+    "bottom_left": "x=10:y=H-h-10",
+    "bottom_center": "x=(W-w)/2:y=H-h-10",
+    "bottom_right": "x=W-w-10:y=H-h-10"
 }
 
 REELS_WIDTH = 1080
 REELS_HEIGHT = 1920
-REELS_FORMAT_NAME = f"Reels/TikTok ({REELS_WIDTH}x{REELS_HEIGHT})"
-ORIGINAL_FORMAT = "Оригинальный"
+REELS_FORMAT_NAME = "reels"
+ORIGINAL_FORMAT = "original"
 OUTPUT_FORMATS = [ORIGINAL_FORMAT, REELS_FORMAT_NAME]
 
 # Разделение экрана ("залипалка"): в одной половине кадра — исходное видео,
 # в другой — зацикленный фоновый ролик. Значение словаря — высота панели с
 # контентом; залипалке достаётся остаток от 1920 px.
 SPLIT_LAYOUTS = {
-    "Квадрат 1:1 — контент 1080, залипалка 840": 1080,
-    "Поровну — 960 и 960": 960,
-    "Больше контента — 1280 и 640": 1280,
-    "Больше залипалки — 840 и 1080": 840,
+    "square": 1080,
+    "equal": 960,
+    "more_content": 1280,
+    "more_filler": 840,
 }
-SPLIT_CONTENT_TOP = "Контент сверху, залипалка снизу"
-SPLIT_CONTENT_BOTTOM = "Залипалка сверху, контент снизу"
+SPLIT_CONTENT_TOP = "content_top"
+SPLIT_CONTENT_BOTTOM = "content_bottom"
 SPLIT_POSITIONS = [SPLIT_CONTENT_TOP, SPLIT_CONTENT_BOTTOM]
 
 # Готовые фоновые ролики, лежащие в поставке.
@@ -185,35 +167,35 @@ RANDOM_FILLER = "__random__"
 # Сценарии: один выбор вместо обхода одиннадцати групп настроек.
 # Ключи соответствуют элементам интерфейса, значения — разумные умолчания.
 SCENARIOS = {
-    "Вертикальное видео 9:16": {
+    "vertical": {
         "output_format": REELS_FORMAT_NAME,
         "blur_background": True,
         "auto_crop": True,
         "split": False,
         "subtitles": False,
     },
-    "Вертикальное с субтитрами": {
+    "vertical_subtitles": {
         "output_format": REELS_FORMAT_NAME,
         "blur_background": True,
         "auto_crop": True,
         "split": False,
         "subtitles": True,
     },
-    "Залипалка — разделение экрана": {
+    "split_screen": {
         "output_format": REELS_FORMAT_NAME,
         "blur_background": False,
         "auto_crop": False,
         "split": True,
         "subtitles": False,
     },
-    "Только перекодировать": {
-        "output_format": "Оригинальный",
+    "reencode": {
+        "output_format": ORIGINAL_FORMAT,
         "blur_background": False,
         "auto_crop": False,
         "split": False,
         "subtitles": False,
     },
-    "С нуля": {},
+    "custom": {},
 }
 
 CODECS = {
@@ -227,4 +209,5 @@ CODECS = {
 }
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large"]
-WHISPER_LANGUAGES = ["Auto-detect", "Russian", "English", "Ukrainian", "German", "French", "Spanish", "Italian"]
+# Коды ISO 639-1, их понимает faster-whisper; "auto" — определить по речи.
+WHISPER_LANGUAGES = ["auto", "ru", "en", "uk", "zh", "de", "fr", "es", "it"]

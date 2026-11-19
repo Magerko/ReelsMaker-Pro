@@ -9,6 +9,7 @@ from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QPixmap, QColor
 from utils.constants import SUBTITLE_PRESETS
 from utils.ffmpeg_utils import run_ffmpeg, get_video_duration
+from utils.i18n import tr
 
 class SubtitlePreviewGenerator(QThread):
     finished_signal = pyqtSignal(str)
@@ -70,9 +71,9 @@ class SubtitlePreviewDialog(QDialog):
         self.srt_path = srt_path
         self.temp_files = []
         self.preview_thread = None
-        self.current_style = SUBTITLE_PRESETS["Классический"].copy()
+        self.current_style = SUBTITLE_PRESETS["classic"].copy()
 
-        self.setWindowTitle("Предпросмотр субтитров")
+        self.setWindowTitle(tr("style.title"))
         self.setMinimumSize(900, 700)
         self.init_ui()
         self.update_preview()
@@ -86,20 +87,22 @@ class SubtitlePreviewDialog(QDialog):
         self.preview_label.setStyleSheet("border: 2px solid #7b2cbf; border-radius: 8px;")
         layout.addWidget(self.preview_label)
 
-        controls_group = QGroupBox("Настройки стиля")
+        controls_group = QGroupBox(tr("style.group"))
         controls_layout = QVBoxLayout(controls_group)
 
         preset_layout = QHBoxLayout()
-        preset_layout.addWidget(QLabel("Пресет:"))
+        preset_layout.addWidget(QLabel(tr("style.preset")))
         self.preset_combo = QComboBox()
-        self.preset_combo.addItems(SUBTITLE_PRESETS.keys())
-        self.preset_combo.currentTextChanged.connect(self.on_preset_changed)
+        for preset_id in SUBTITLE_PRESETS:
+            self.preset_combo.addItem(tr(f"style.preset_{preset_id}"), preset_id)
+        self.preset_combo.currentIndexChanged.connect(
+            lambda _: self.on_preset_changed(self.preset_combo.currentData()))
         preset_layout.addWidget(self.preset_combo)
         preset_layout.addStretch()
         controls_layout.addLayout(preset_layout)
 
         font_layout = QHBoxLayout()
-        font_layout.addWidget(QLabel("Шрифт:"))
+        font_layout.addWidget(QLabel(tr("style.font")))
         self.font_combo = QComboBox()
         self.font_combo.addItems(["Arial", "Arial Black", "Impact", "Calibri", "Roboto", "Times New Roman", "Verdana"])
         self.font_combo.setCurrentText(self.current_style['font'])
@@ -109,7 +112,7 @@ class SubtitlePreviewDialog(QDialog):
         controls_layout.addLayout(font_layout)
 
         size_layout = QHBoxLayout()
-        size_layout.addWidget(QLabel("Размер:"))
+        size_layout.addWidget(QLabel(tr("style.size")))
         self.size_spin = QSpinBox()
         self.size_spin.setRange(20, 80)
         self.size_spin.setValue(self.current_style['size'])
@@ -119,9 +122,9 @@ class SubtitlePreviewDialog(QDialog):
         controls_layout.addLayout(size_layout)
 
         color_layout = QHBoxLayout()
-        self.color_btn = QPushButton("Цвет текста")
+        self.color_btn = QPushButton(tr("style.text_color"))
         self.color_btn.clicked.connect(lambda: self.pick_color('color'))
-        self.outline_color_btn = QPushButton("Цвет обводки")
+        self.outline_color_btn = QPushButton(tr("style.outline_color"))
         self.outline_color_btn.clicked.connect(lambda: self.pick_color('outline_color'))
         color_layout.addWidget(self.color_btn)
         color_layout.addWidget(self.outline_color_btn)
@@ -129,7 +132,7 @@ class SubtitlePreviewDialog(QDialog):
         controls_layout.addLayout(color_layout)
 
         outline_layout = QHBoxLayout()
-        outline_layout.addWidget(QLabel("Толщина обводки:"))
+        outline_layout.addWidget(QLabel(tr("style.outline_width")))
         self.outline_spin = QSpinBox()
         self.outline_spin.setRange(0, 5)
         self.outline_spin.setValue(self.current_style['outline_width'])
@@ -139,13 +142,12 @@ class SubtitlePreviewDialog(QDialog):
         controls_layout.addLayout(outline_layout)
 
         position_layout = QHBoxLayout()
-        position_layout.addWidget(QLabel("Позиция:"))
+        position_layout.addWidget(QLabel(tr("style.position")))
         self.position_combo = QComboBox()
-        self.position_combo.addItems([
-            "Верх-Лево (1)", "Верх-Центр (2)", "Верх-Право (3)",
-            "Середина-Лево (4)", "Середина-Центр (5)", "Середина-Право (6)",
-            "Низ-Лево (7)", "Низ-Центр (8)", "Низ-Право (9)"
-        ])
+        for position in ("bottom_left", "bottom_center", "bottom_right",
+                         "middle_left", "middle_center", "middle_right",
+                         "top_left", "top_center", "top_right"):
+            self.position_combo.addItem(tr(f"position.{position}"))
         self.position_combo.setCurrentIndex(self.current_style['position'] - 1)
         self.position_combo.currentIndexChanged.connect(self.on_style_changed)
         position_layout.addWidget(self.position_combo)
@@ -155,11 +157,11 @@ class SubtitlePreviewDialog(QDialog):
         layout.addWidget(controls_group)
 
         buttons_layout = QHBoxLayout()
-        refresh_btn = QPushButton("Обновить")
+        refresh_btn = QPushButton(tr("style.refresh"))
         refresh_btn.clicked.connect(self.update_preview)
-        apply_btn = QPushButton("Применить")
+        apply_btn = QPushButton(tr("style.apply"))
         apply_btn.clicked.connect(self.accept)
-        cancel_btn = QPushButton("Отмена")
+        cancel_btn = QPushButton(tr("common.cancel"))
         cancel_btn.clicked.connect(self.reject)
         buttons_layout.addWidget(refresh_btn)
         buttons_layout.addStretch()
@@ -184,7 +186,7 @@ class SubtitlePreviewDialog(QDialog):
 
     def pick_color(self, color_type):
         current_color = QColor(self.current_style.get(color_type, '#FFFFFF'))
-        color = QColorDialog.getColor(current_color, self, "Выберите цвет")
+        color = QColorDialog.getColor(current_color, self, tr("style.choose_color"))
         if color.isValid():
             self.current_style[color_type] = color.name()
             self.update_preview()
@@ -193,7 +195,7 @@ class SubtitlePreviewDialog(QDialog):
         temp_output = os.path.join(tempfile.gettempdir(), f"sub_preview_{uuid.uuid4()}.png")
         self.temp_files.append(temp_output)
 
-        self.preview_label.setText("Генерация предпросмотра...")
+        self.preview_label.setText(tr("preview.generating"))
         self.preview_thread = SubtitlePreviewGenerator(
             self.video_path, self.srt_path, self.current_style, temp_output
         )
@@ -208,10 +210,10 @@ class SubtitlePreviewDialog(QDialog):
                 pixmap.scaled(self.preview_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
             )
         else:
-            self.preview_label.setText("Ошибка загрузки")
+            self.preview_label.setText(tr("preview.file_missing"))
 
     def on_preview_error(self, error_msg):
-        self.preview_label.setText(f"Ошибка: {error_msg}")
+        self.preview_label.setText(tr("preview.failed", error=error_msg))
 
     def get_style(self):
         return self.current_style

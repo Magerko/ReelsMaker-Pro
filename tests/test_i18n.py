@@ -55,3 +55,62 @@ def test_tr_falls_back_to_english_then_key():
         i18n.set_language("en")
     i18n.set_language("xx")
     assert i18n.current_language() == "en"
+
+
+def test_dynamic_keys_exist():
+    from utils import constants as c
+    english = load("en")
+    expected = (
+        [f"filter.{k}" for k in c.FILTERS]
+        + [f"filter_group.{g}" for g, _ in c.FILTER_GROUPS]
+        + [f"scenario.{k}" for k in c.SCENARIOS]
+        + [f"format.{k}" for k in c.OUTPUT_FORMATS]
+        + [f"position.{k}" for k in c.OVERLAY_POSITIONS]
+        + [f"split.layout_{k}" for k in c.SPLIT_LAYOUTS]
+        + [f"split.{k}" for k in c.SPLIT_POSITIONS]
+        + [f"lang.{k}" for k in c.WHISPER_LANGUAGES]
+        + [f"style.preset_{k}" for k in c.SUBTITLE_PRESETS]
+    )
+    assert [k for k in expected if k not in english] == []
+
+
+def _python_sources(*folders):
+    for folder in folders:
+        base = os.path.join(ROOT, folder)
+        for name in sorted(os.listdir(base)):
+            if name.endswith(".py"):
+                yield os.path.join(base, name)
+
+
+def test_literal_keys_used_in_code_exist():
+    import ast
+    english = load("en")
+    missing = []
+    for path in list(_python_sources("ui", "utils", "workers")) + [os.path.join(ROOT, "main.py")]:
+        tree = ast.parse(open(path, encoding="utf-8").read())
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and node.args
+                    and isinstance(node.args[0], ast.Constant) and node.args[0].value not in english):
+                missing.append(f"{os.path.basename(path)}:{node.lineno} {node.args[0].value}")
+    assert missing == []
+
+
+def test_no_cyrillic_strings_left_in_ui_modules():
+    """User-visible text in ui/ must come from the catalogs; comments and docstrings may stay Russian."""
+    import ast
+    import re
+    cyrillic = re.compile("[\u0400-\u04FF]")
+    offenders = []
+    for path in _python_sources("ui"):
+        tree = ast.parse(open(path, encoding="utf-8").read())
+        docstrings = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                body = node.body
+                if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                    docstrings.add(id(body[0].value))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and id(node) not in docstrings and cyrillic.search(node.value)):
+                offenders.append(f"{os.path.basename(path)}:{node.lineno} {node.value[:40]!r}")
+    assert offenders == []

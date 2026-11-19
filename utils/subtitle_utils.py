@@ -8,21 +8,10 @@ from typing import Callable, Optional
 
 from .cancel import CancelToken, Cancelled, tracked
 from .ffmpeg_utils import run_ffmpeg
+from .i18n import tr
 from .transcribe_cli import WORKER_FLAG
 
 logger = logging.getLogger(__name__)
-
-# faster-whisper принимает коды ISO 639-1, а в интерфейсе языки названы словами.
-LANGUAGE_CODES = {
-    "russian": "ru",
-    "english": "en",
-    "ukrainian": "uk",
-    "german": "de",
-    "french": "fr",
-    "spanish": "es",
-    "italian": "it",
-}
-
 
 def extract_audio(video_path: str, audio_path: str, cancel_token: Optional[CancelToken] = None):
     cmd = [
@@ -126,9 +115,7 @@ def generate_srt_from_whisper(
         raise Cancelled()
 
     if code != 0 or failure:
-        raise RuntimeError(
-            'Не удалось распознать речь. При первом запуске модель скачивается '
-            'из интернета. Ошибка: %s' % (failure or 'код возврата %d' % code))
+        raise RuntimeError(tr("error.transcribe", error=failure or tr("error.exit_code", code=code)))
 
     logger.info(f"SRT file saved to {srt_path}")
     return srt_path

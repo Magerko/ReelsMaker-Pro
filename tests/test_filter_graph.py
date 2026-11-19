@@ -11,7 +11,7 @@ from utils.filter_graph import (
     resolve_filter_templates,
 )
 
-ORIGINAL = "Оригинальный"
+ORIGINAL = "original"
 
 
 def graph_of(cmd):
@@ -43,7 +43,7 @@ def test_chain_order_crop_filters_zoom_subs_speed_overlay():
         output_format=REELS_FORMAT_NAME, crop_filter="crop=10:10:0:0",
         filter_templates=["hflip", "negate"], zoom_factor=1.2,
         subtitle_filter="subtitles='a.srt'", speed_factor=1.5,
-        overlay_label="[2:v]", overlay_pos="Низ-Право"))
+        overlay_label="[2:v]", overlay_pos="bottom_right"))
     graph = ";".join(parts)
     order = ["crop=10:10:0:0", "pad=1080", "hflip", "negate", "scale=iw*1.2",
              "crop=1080:1920", "subtitles=", "setpts=PTS/1.5", "overlay=x=W-w-10:y=H-h-10", "[vout]"]
@@ -82,7 +82,7 @@ def test_audio_graph_variants():
 
 
 def test_random_filter_preview_is_deterministic():
-    names = ["Случайный фильтр", "Инверсия", "Случ. цвет (яркость/контраст/...)"]
+    names = ["random", "invert", "random_color"]
     first = resolve_filter_templates(names, preview=True)
     assert first == resolve_filter_templates(names, preview=True)
     # In preview the random filter hides the others so the frame is stable.
@@ -90,7 +90,7 @@ def test_random_filter_preview_is_deterministic():
 
 
 def test_random_color_is_formatted():
-    templates = resolve_filter_templates(["Случ. цвет (яркость/контраст/...)"], rng=random.Random(1))
+    templates = resolve_filter_templates(["random_color"], rng=random.Random(1))
     assert "{" not in templates[0]
 
 
@@ -111,7 +111,7 @@ def test_render_command_inputs_and_maps(tmp_path):
     for f in (filler, overlay, music):
         f.write_bytes(b"x")
     cmd = build_render_command(
-        "in.mp4", "out.mp4", [], 1.0, 1.0, str(overlay), "Верх-Лево", REELS_FORMAT_NAME, False,
+        "in.mp4", "out.mp4", [], 1.0, 1.0, str(overlay), "top_left", REELS_FORMAT_NAME, False,
         overlay_audio_path=str(music), filler_path=str(filler))
     assert cmd[0] == "-y" and cmd[-1] == "out.mp4"
     inputs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-i"]
@@ -198,5 +198,5 @@ def test_silent_video_and_gif_render(tmp_path):
 def test_random_filter_never_yields_unformatted_template():
     rng = random.Random(0)
     for _ in range(500):
-        for template in resolve_filter_templates(["Случайный фильтр"], rng=rng):
+        for template in resolve_filter_templates(["random"], rng=rng):
             assert "{" not in template and template != "RANDOM_PLACEHOLDER"
