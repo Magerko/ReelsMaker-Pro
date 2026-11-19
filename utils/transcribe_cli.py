@@ -13,6 +13,7 @@ import json
 import sys
 
 WORKER_FLAG = '--transcribe-worker'
+FACE_FLAG = '--face-track'
 
 # Интерфейс передаёт коды ISO 639-1. Названия остались для совместимости с
 # прежними версиями, где в настройках хранилось слово, а не код: немецкий и
@@ -168,6 +169,14 @@ def run(args):
 
 
 def main(argv):
+    if argv[:1] == [FACE_FLAG]:
+        # Поиск лиц живёт в этом же процессе: numpy и onnxruntime в сборке есть
+        # только здесь. Модуль лежит рядом и в исходниках, и в сборке.
+        try:
+            import face_track
+        except ImportError:
+            from utils import face_track
+        return face_track.main(argv[1:])
     parser = argparse.ArgumentParser()
     parser.add_argument(WORKER_FLAG, action='store_true', dest='worker')
     parser.add_argument('--audio', required=True)

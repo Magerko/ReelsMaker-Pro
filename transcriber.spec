@@ -9,6 +9,9 @@ Windows подтягивает библиотеки из папки родите
 from PyInstaller.utils.hooks import collect_all
 
 datas, binaries, hiddenimports = [], [], []
+# Модель поиска лиц (YuNet, 230 КБ) — для кадрирования 9:16 по лицу.
+datas += [('resources/models', 'resources/models')]
+hiddenimports += ['face_track']
 for package in ('faster_whisper', 'ctranslate2', 'tokenizers', 'onnxruntime', 'av'):
     try:
         d, b, h = collect_all(package)
