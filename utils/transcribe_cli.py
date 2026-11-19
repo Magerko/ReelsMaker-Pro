@@ -37,21 +37,41 @@ def _format_time(seconds):
     return '%02d:%02d:%02d,%03d' % (int(h), int(m), int(s), ms)
 
 
-def run(args):
+def probe_cuda(model_name='tiny'):
+    """Модель на видеокарте, проверенная коротким прогоном, или исключение.
+
+    cuBLAS и cuDNN подгружаются лениво: модель на CUDA создаётся и без них, а
+    падает уже на первом кадре звука. Поэтому прогоняем секунду тишины сразу,
+    пока ещё можно спокойно откатиться на процессор.
+    """
+    import ctranslate2
+    import numpy
     from faster_whisper import WhisperModel
 
-    _emit('STAGE', 'loading')
+    if ctranslate2.get_cuda_device_count() < 1:
+        raise RuntimeError('no CUDA device')
+    model = WhisperModel(model_name, device='cuda', compute_type='float16')
+    segments, _ = model.transcribe(numpy.zeros(16000, dtype=numpy.float32), language='en')
+    list(segments)
+    return model
+
+
+def load_model(model_name, device):
+    """Возвращает (модель, 'cuda'|'cpu'). Любая ошибка CUDA — откат на CPU."""
+    from faster_whisper import WhisperModel
+
+    if device in ('auto', 'cuda'):
+        try:
+            return probe_cuda(model_name), 'cuda'
+        except Exception as error:
+            _emit('FALLBACK', 'cuda unavailable: %s' % str(error).replace('\n', ' '))
     # int8 на CPU: та же модель, но без тяжёлой зависимости от torch и заметно
     # быстрее на машинах без видеокарты.
-    model = WhisperModel(args.model, device='cpu', compute_type='int8')
+    return WhisperModel(model_name, device='cpu', compute_type='int8'), 'cpu'
 
-    language = None
-    if args.language and args.language.lower() not in AUTO_LANGUAGE:
-        language = LANGUAGE_CODES.get(args.language.lower(), args.language.lower())
 
-    _emit('STAGE', 'transcribing')
-    segments, info = model.transcribe(args.audio, language=language,
-                                      word_timestamps=True)
+def transcribe(model, args, language):
+    segments, info = model.transcribe(args.audio, language=language, word_timestamps=True)
 
     total = getattr(info, 'duration', 0) or 0
     lines = []
@@ -77,6 +97,30 @@ def run(args):
             index += 1
         if total > 0:
             _emit('PROGRESS', min(99, int(segment.end / total * 100)))
+    return lines, timed_segments
+
+
+def run(args):
+    _emit('STAGE', 'loading')
+    model, device = load_model(args.model, args.device)
+    _emit('DEVICE', device)
+
+    language = None
+    if args.language and args.language.lower() not in AUTO_LANGUAGE:
+        language = LANGUAGE_CODES.get(args.language.lower(), args.language.lower())
+
+    _emit('STAGE', 'transcribing')
+    try:
+        lines, timed_segments = transcribe(model, args, language)
+    except Exception as error:
+        if device != 'cuda':
+            raise
+        # Видеокарта прошла пробу, но сдалась на настоящем файле (например,
+        # не хватило памяти) — доделываем на процессоре, а не роняем файл.
+        _emit('FALLBACK', 'cuda failed mid-file: %s' % str(error).replace('\n', ' '))
+        model, device = load_model(args.model, 'cpu')
+        _emit('DEVICE', device)
+        lines, timed_segments = transcribe(model, args, language)
 
     with open(args.srt, 'w', encoding='utf-8') as handle:
         handle.write(''.join(lines))
@@ -97,6 +141,7 @@ def main(argv):
     parser.add_argument('--language', default='')
     parser.add_argument('--words-per-line', type=int, default=5, dest='words_per_line')
     parser.add_argument('--words-json', default='', dest='words_json')
+    parser.add_argument('--device', default='auto', choices=('auto', 'cpu', 'cuda'))
     args = parser.parse_args(argv)
     try:
         return run(args)

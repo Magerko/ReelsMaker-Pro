@@ -199,6 +199,7 @@ class Worker(QThread):
                     progress_callback=on_progress,
                     cancel_token=token,
                     words_json_path=words_path,
+                    device=self.subtitle_settings.get("device", "auto"),
                 )
                 # Звук нужен только распознаванию; на длинном ролике это сотни мегабайт.
                 os.remove(audio_path)

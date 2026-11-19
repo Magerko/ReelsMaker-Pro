@@ -34,7 +34,7 @@ def _format_time(seconds):
 
 
 def _worker_command(audio_path, srt_path, model_name, language, words_per_line,
-                    words_json_path=None):
+                    words_json_path=None, device='auto'):
     """Как запустить дочерний процесс — из сборки или из исходников."""
     arguments = [
         WORKER_FLAG,
@@ -43,6 +43,7 @@ def _worker_command(audio_path, srt_path, model_name, language, words_per_line,
         '--model', model_name,
         '--language', language or '',
         '--words-per-line', str(words_per_line),
+        '--device', device if device in ('auto', 'cpu', 'cuda') else 'auto',
     ]
     if words_json_path:
         arguments += ['--words-json', words_json_path]
@@ -66,6 +67,7 @@ def generate_srt_from_whisper(
         progress_callback: Optional[Callable[[int], None]] = None,
         cancel_token: Optional[CancelToken] = None,
         words_json_path: Optional[str] = None,
+        device: str = 'auto',
 ):
     """Распознаёт речь и пишет SRT (и, если просят, время слов в JSON).
 
@@ -76,7 +78,7 @@ def generate_srt_from_whisper(
     if cancel_token:
         cancel_token.raise_if_cancelled()
     command = _worker_command(audio_path, srt_path, model_name, language, words_per_line,
-                              words_json_path)
+                              words_json_path, device)
 
     creationflags = 0
     if platform.system() == 'Windows':

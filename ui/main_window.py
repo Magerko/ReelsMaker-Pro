@@ -170,6 +170,17 @@ class SettingsDialog(QDialog):
         theme_layout.addStretch()
         layout.addLayout(theme_layout)
 
+        device_layout = QHBoxLayout()
+        device_layout.addWidget(QLabel(tr("settings.whisper_device")))
+        self.device_combo = QComboBox()
+        self.device_combo.addItem(tr("settings.whisper_auto"), "auto")
+        self.device_combo.addItem(tr("settings.whisper_cpu"), "cpu")
+        select_data(self.device_combo, self.current_settings.get('whisper_device', 'auto'))
+        self.device_combo.setToolTip(tr("settings.whisper_device_tip"))
+        device_layout.addWidget(self.device_combo)
+        device_layout.addStretch()
+        layout.addLayout(device_layout)
+
         language_layout = QHBoxLayout()
         language_layout.addWidget(QLabel(tr("settings.language")))
         self.language_combo = QComboBox()
@@ -207,6 +218,7 @@ class SettingsDialog(QDialog):
             'strip_metadata': self.strip_meta_checkbox.isChecked(),
             'theme': self.theme_combo.currentData(),
             'language': self.language_combo.currentData(),
+            'whisper_device': self.device_combo.currentData(),
         })
         return settings
 
@@ -1132,6 +1144,7 @@ class ProcessingWidgetContent(QWidget):
             subtitle_settings["model"] = self.subs_model_combo.currentText()
             subtitle_settings["language"] = self.subs_lang_combo.currentData()
             subtitle_settings["words_per_line"] = self.subs_words_spin.value()
+            subtitle_settings["device"] = self.parent_window.settings.get('whisper_device', 'auto')
 
         subtitle_settings["style"] = dict(self.subtitle_style)
 
@@ -1287,6 +1300,7 @@ class VideoUnicApp(QMainWindow):
             'strip_metadata': True,
             'theme': 'Dark',
             'language': current_language(),
+            'whisper_device': 'auto',
         }
         # Сохранённое поверх умолчаний: раньше настройки жили до закрытия окна.
         self.settings.update(load_settings())
