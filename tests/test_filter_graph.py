@@ -1,0 +1,158 @@
+import random
+import subprocess
+
+import pytest
+
+from conftest import FFMPEG, needs_ffmpeg, probe
+from utils.constants import REELS_FORMAT_NAME
+from utils.filter_graph import (
+    VideoGraph, atempo_chain, build_audio_graph, build_preview_command,
+    build_render_command, build_video_graph, escape_filter_path, quality_args,
+    resolve_filter_templates,
+)
+
+ORIGINAL = "Оригинальный"
+
+
+def graph_of(cmd):
+    return cmd[cmd.index("-filter_complex") + 1]
+
+
+@pytest.mark.parametrize("blur,filler,expected", [
+    (False, None, "pad=1080:1920"),
+    (True, None, "gblur=sigma=25"),
+    (False, "[1:v]", "vstack=inputs=2"),
+    (True, "[1:v]", "vstack=inputs=2"),  # split screen wins over blur
+])
+def test_reels_frame_modes(blur, filler, expected):
+    parts = build_video_graph("[0:v]", VideoGraph(
+        output_format=REELS_FORMAT_NAME, blur_background=blur, filler_label=filler))
+    graph = ";".join(parts)
+    assert expected in graph
+    assert "[formatted]" in graph
+    assert parts[-1] == "[formatted]format=pix_fmts=yuv420p[vout]"
+
+
+def test_original_format_keeps_frame():
+    parts = build_video_graph("[0:v]", VideoGraph(output_format=ORIGINAL))
+    assert parts == ["[0:v]format=pix_fmts=yuv420p[vout]"]
+
+
+def test_chain_order_crop_filters_zoom_subs_speed_overlay():
+    parts = build_video_graph("[0:v]", VideoGraph(
+        output_format=REELS_FORMAT_NAME, crop_filter="crop=10:10:0:0",
+        filter_templates=["hflip", "negate"], zoom_factor=1.2,
+        subtitle_filter="subtitles='a.srt'", speed_factor=1.5,
+        overlay_label="[2:v]", overlay_pos="Низ-Право"))
+    graph = ";".join(parts)
+    order = ["crop=10:10:0:0", "pad=1080", "hflip", "negate", "scale=iw*1.2",
+             "crop=1080:1920", "subtitles=", "setpts=PTS/1.5", "overlay=x=W-w-10:y=H-h-10", "[vout]"]
+    positions = [graph.index(token) for token in order]
+    assert positions == sorted(positions)
+
+
+def test_zoom_out_has_no_crop():
+    parts = build_video_graph("[0:v]", VideoGraph(output_format=ORIGINAL, zoom_factor=0.8))
+    assert any("scale=iw*0.8" in p for p in parts)
+    assert not any("crop=" in p for p in parts)
+
+
+@pytest.mark.parametrize("speed,expected", [
+    (1.0, []),
+    (1.5, ["atempo=1.5"]),
+    (3.0, ["atempo=2.0", "atempo=1.5"]),
+    (0.3, ["atempo=0.5", "atempo=0.6"]),
+])
+def test_atempo_chain(speed, expected):
+    chain = atempo_chain(speed)
+    assert [c.split("=")[0] for c in chain] == [e.split("=")[0] for e in expected]
+    product = 1.0
+    for item in chain:
+        product *= float(item.split("=")[1])
+    assert product == pytest.approx(speed)
+
+
+def test_audio_graph_variants():
+    assert build_audio_graph(None, None, False, 1.0, 1.0, 1.0) == ([], None)
+    assert build_audio_graph("[0:a]", None, True, 1.0, 1.0, 1.0) == ([], None)
+    parts, out = build_audio_graph("[0:a]", "[3:a]", False, 0.5, 0.8, 1.0, pitch=1.004)
+    assert out == "[aout]"
+    joined = ";".join(parts)
+    assert "amix=inputs=2" in joined and "rubberband=pitch=1.004" in joined
+
+
+def test_random_filter_preview_is_deterministic():
+    names = ["Случайный фильтр", "Инверсия", "Случ. цвет (яркость/контраст/...)"]
+    first = resolve_filter_templates(names, preview=True)
+    assert first == resolve_filter_templates(names, preview=True)
+    # In preview the random filter hides the others so the frame is stable.
+    assert len(first) == 1
+
+
+def test_random_color_is_formatted():
+    templates = resolve_filter_templates(["Случ. цвет (яркость/контраст/...)"], rng=random.Random(1))
+    assert "{" not in templates[0]
+
+
+def test_escape_filter_path_windows_drive():
+    assert escape_filter_path("C:\\Users\\a b\\s.srt") == "C\\:/Users/a b/s.srt"
+
+
+@pytest.mark.parametrize("codec,flag", [
+    ("libx264", "-crf"), ("h264_nvenc", "-cq"), ("hevc_amf", "-cq"), ("h264_qsv", "-global_quality")])
+def test_quality_args(codec, flag):
+    assert flag in quality_args(codec, 22)
+
+
+def test_render_command_inputs_and_maps(tmp_path):
+    filler = tmp_path / "filler.mp4"
+    overlay = tmp_path / "logo.png"
+    music = tmp_path / "music.mp3"
+    for f in (filler, overlay, music):
+        f.write_bytes(b"x")
+    cmd = build_render_command(
+        "in.mp4", "out.mp4", [], 1.0, 1.0, str(overlay), "Верх-Лево", REELS_FORMAT_NAME, False,
+        overlay_audio_path=str(music), filler_path=str(filler))
+    assert cmd[0] == "-y" and cmd[-1] == "out.mp4"
+    inputs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-i"]
+    assert inputs == ["in.mp4", str(filler), str(overlay), str(music)]
+    graph = graph_of(cmd)
+    assert "[1:v]scale=1080" in graph and "[2:v]format=rgba" in graph and "[3:a]volume" in graph
+    assert cmd.count("-map") == 2
+    # Looping filler needs -shortest or the render never ends.
+    assert "-shortest" in cmd
+
+
+def test_render_command_missing_optional_files_are_ignored():
+    cmd = build_render_command("in.mp4", "out.mp4", [], 1.0, 1.0, "nope.png", "", ORIGINAL, False,
+                               overlay_audio_path="nope.mp3", filler_path="nope.mp4")
+    assert [a for a in cmd if a == "-i"] == ["-i"]
+
+
+def test_render_command_uniquify_trims_tail():
+    unique = {"head": 0.2, "tail": 0.3, "pitch": 1.0, "speed": 1.0, "crf": 21, "gop": 50}
+    cmd = build_render_command("in.mp4", "out.mp4", [], 1.0, 1.0, None, "", ORIGINAL, False,
+                               unique=unique, source_duration=10.0)
+    assert cmd[cmd.index("-ss") + 1] == "0.200"
+    assert cmd[cmd.index("-t") + 1] == "9.500"
+    assert cmd[cmd.index("-crf") + 1] == "21"
+    assert cmd[cmd.index("-g") + 1] == "50"
+
+
+def test_preview_command_single_frame():
+    cmd = build_preview_command("in.mp4", "p.png", [], 1.0, None, "", REELS_FORMAT_NAME, True,
+                                seek_seconds=4.0)
+    assert cmd[cmd.index("-ss") + 1] == "4.0"
+    assert "-vframes" in cmd and cmd[-1] == "p.png"
+    assert graph_of(cmd).endswith("format=rgba[vout]")
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("blur", [False, True])
+def test_graph_runs_in_ffmpeg(clip, tmp_path, blur):
+    out = tmp_path / "out.mp4"
+    cmd = build_render_command(clip, str(out), ["hflip"], 1.1, 1.25, None, "", REELS_FORMAT_NAME, blur)
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True)
+    width, height, duration = probe(out)
+    assert (width, height) == (1080, 1920)
+    assert duration == pytest.approx(2 / 1.25, abs=0.15)

@@ -10,10 +10,10 @@ import re
 from typing import List, Optional, Tuple, Dict, Callable
 import logging
 
-from .constants import (
-    FFMPEG_EXE_PATH, FILTERS, OVERLAY_POSITIONS,
-    REELS_WIDTH, REELS_HEIGHT, REELS_FORMAT_NAME,
-    PRESETS_DIR, VIDEO_EXTENSIONS
+from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, VIDEO_EXTENSIONS
+from .filter_graph import (
+    build_preview_command, build_render_command, build_subtitle_filter,
+    resolve_filter_templates,
 )
 from .path_utils import resource_path
 
@@ -272,34 +272,6 @@ def detect_available_codecs(codecs: Dict[str, str]) -> Dict[str, bool]:
     return availability
 
 
-def build_split_screen_filter(
-        content_node: str,
-        filler_node: str,
-        content_height: int,
-        content_on_top: bool,
-) -> str:
-    """Складывает две панели в вертикальный кадр 1080x1920.
-
-    Обе панели кадрируются по центру под свою высоту, а не вписываются с
-    полями: залипалку принято показывать во всю ширину, без чёрных краёв.
-    """
-    target_w, target_h = REELS_WIDTH, REELS_HEIGHT
-    content_h = max(2, min(target_h - 2, int(content_height)))
-    content_h -= content_h % 2  # yuv420p не принимает нечётные размеры
-    filler_h = target_h - content_h
-
-    # setsar=1 обязателен: при разном пиксельном соотношении vstack
-    # отказывается склеивать панели.
-    panels = (
-        f"{content_node}scale={target_w}:{content_h}:force_original_aspect_ratio=increase,"
-        f"crop={target_w}:{content_h},setsar=1[sp_content];"
-        f"{filler_node}scale={target_w}:{filler_h}:force_original_aspect_ratio=increase,"
-        f"crop={target_w}:{filler_h},setsar=1[sp_filler];"
-    )
-    order = "[sp_content][sp_filler]" if content_on_top else "[sp_filler][sp_content]"
-    return panels + f"{order}vstack=inputs=2[formatted]"
-
-
 def user_presets_dir() -> str:
     """Папка, куда человек кладёт свои залипалки.
 
@@ -390,257 +362,36 @@ def process_single(
         uniquify_methods: Optional[Dict] = None,
         progress_callback: Optional[Callable[[int], None]] = None,
 ):
-    is_gif_input = in_path.lower().endswith('.gif')
     # Значения разыгрываются на каждый файл заново. Постоянный набор правок
     # сам становится приметой: по ней вычисляли партии роликов из телеграм-ботов.
     unique = build_uniquify_plan(in_path, uniquify_methods) if uniquify else None
-    is_gif_overlay = overlay_file and overlay_file.lower().endswith('.gif')
-    cmd = []
-    input_streams = []
-    if is_gif_input:
-        cmd.extend(["-stream_loop", "-1", "-i", in_path])
-        input_streams.append({"type": "video", "index": 0, "path": in_path})
-        has_real_audio = False
-    else:
-        if unique and unique['head'] > 0:
-            cmd.extend(["-ss", f"{unique['head']:.3f}"])
-        cmd.extend(["-i", in_path])
-        input_streams.append({"type": "video+audio", "index": 0, "path": in_path})
-        has_real_audio = True
-    main_video_stream_label = "[0:v]"
-    main_audio_stream_label = "[0:a]" if has_real_audio else None
-
-    # Фоновый ролик для разделения экрана. Зацикливаем: залипалки обычно
-    # короче исходного видео, а обрывать картинку на середине нельзя.
-    # Длину ограничит -shortest по основному видео.
-    filler_stream_label = None
-    if filler_path and os.path.exists(filler_path):
-        filler_index = len(input_streams)
-        cmd.extend(["-stream_loop", "-1", "-i", filler_path])
-        input_streams.append({"type": "filler", "index": filler_index, "path": filler_path})
-        filler_stream_label = f"[{filler_index}:v]"
-
-    overlay_stream_label = None
-    if overlay_file and os.path.exists(overlay_file):
-        overlay_input_index = len(input_streams)
-        if is_gif_overlay:
-            cmd.extend(["-stream_loop", "-1", "-i", overlay_file])
-        else:
-            cmd.extend(["-i", overlay_file])
-        input_streams.append({"type": "overlay", "index": overlay_input_index, "path": overlay_file})
-        overlay_stream_label = f"[{overlay_input_index}:v]"
-    else:
-        is_gif_overlay = False
-    overlay_audio_stream_label = None
-    if overlay_audio_path and os.path.exists(overlay_audio_path):
-        overlay_audio_index = len(input_streams)
-        cmd.extend(["-i", overlay_audio_path])
-        input_streams.append({"type": "audio_overlay", "index": overlay_audio_index, "path": overlay_audio_path})
-        overlay_audio_stream_label = f"[{overlay_audio_index}:a]"
-    filter_complex_parts = []
-    last_video_node = main_video_stream_label
-    node_idx = 0
-    if crop_filter:
-        new_node_label = f"[v{node_idx}]"
-        filter_complex_parts.append(f"{last_video_node}{crop_filter}{new_node_label}")
-        last_video_node = new_node_label
-        node_idx += 1
-    target_w, target_h = REELS_WIDTH, REELS_HEIGHT
-    is_reels_format = (output_format == REELS_FORMAT_NAME)
-    use_split_screen = bool(filler_stream_label) and is_reels_format
-    if is_reels_format:
-        if use_split_screen:
-            filter_complex_parts.append(
-                build_split_screen_filter(
-                    last_video_node, filler_stream_label,
-                    split_content_height, content_on_top))
-        elif blur_background:
-            filter_complex_parts.append(
-                f"{last_video_node}split[original][original_copy];"
-                f"[original_copy]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
-                f"crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})/2,"
-                f"gblur=sigma=25[bg];"
-                f"[original]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease[fg];"
-                f"[bg][fg]overlay=x=(W-w)/2:y=(H-h)/2:shortest=1[formatted]"
-            )
-        else:
-            filter_complex_parts.append(
-                f"{last_video_node}scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-                f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black[formatted]"
-            )
-        last_video_node = "[formatted]"
-    for f_name in filters:
-        f_template = FILTERS.get(f_name)
-        if not f_template or f_name == "Нет фильтра":
-            continue
-        final_template = ""
-        if f_name == "Случайный фильтр":
-            possible_filters = [k for k, v in FILTERS.items() if
-                                v and k not in ("Нет фильтра", "Случайный фильтр", "Случ. цвет (яркость/контраст/...")]
-            if possible_filters:
-                chosen_filter_name = random.choice(possible_filters)
-                final_template = FILTERS[chosen_filter_name]
-        elif f_name == "Случ. цвет (яркость/контраст/...)":
-            br = random.uniform(-0.15, 0.15)
-            ct = random.uniform(0.8, 1.2)
-            sat = random.uniform(0.8, 1.3)
-            hue = random.uniform(-5, 5)
-            final_template = f_template.format(br=br, ct=ct, sat=sat, hue=hue)
-        else:
-            final_template = f_template
-        if final_template:
-            new_node_label = f"[v{node_idx}]"
-            filter_complex_parts.append(f"{last_video_node}{final_template}{new_node_label}")
-            last_video_node = new_node_label
-            node_idx += 1
-    zoom_factor = zoom_p / 100.0
-    if abs(zoom_factor - 1.0) > 1e-5:
-        if zoom_factor >= 1.0:
-            scale_node = f"[v{node_idx}]";
-            node_idx += 1
-            filter_complex_parts.append(
-                f"{last_video_node}scale=iw*{zoom_factor}:ih*{zoom_factor}:flags=bicubic{scale_node}")
-            crop_node = f"[v{node_idx}]";
-            node_idx += 1
-            if is_reels_format:
-                filter_complex_parts.append(
-                    f"{scale_node}crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})/2{crop_node}")
-            else:
-                filter_complex_parts.append(
-                    f"{scale_node}crop=iw/{zoom_factor}:ih/{zoom_factor}:(in_w-iw/{zoom_factor})/2:(in_h-ih/{zoom_factor})/2{crop_node}")
-            last_video_node = crop_node
-        else:
-            scale_node = f"[v{node_idx}]"
-            node_idx += 1
-            filter_complex_parts.append(
-                f"{last_video_node}scale=iw*{zoom_factor}:ih*{zoom_factor}:flags=bicubic{scale_node}")
-            last_video_node = scale_node
-
-    if srt_path and subtitle_style:
-        sanitized_srt_path = srt_path.replace('\\', '/').replace(':', '\\:')
-        font_size = subtitle_style.get("font_size", 36)
-
-        position_code = 2
-        vertical_margin = 70
-
-        style_params = [
-            f"Alignment={position_code}",
-            "MarginL=25",
-            "MarginR=25",
-            f"MarginV={vertical_margin}",
-            "FontName=Arial",
-            f"FontSize={font_size}",
-            "PrimaryColour=&HFFFFFF",
-            "BorderStyle=1",
-            "OutlineColour=&H000000",
-            "Outline=2",
-            "Shadow=1"
-        ]
-
-        style_string = r'\,'.join(style_params)
-
-        new_node_label = f"[v{node_idx}]";
-        node_idx += 1
-        filter_complex_parts.append(
-            f"{last_video_node}subtitles='{sanitized_srt_path}':force_style='{style_string}'{new_node_label}")
-        last_video_node = new_node_label
-
-    speed_factor = speed_p / 100.0
-    if unique and abs(unique['speed'] - 1.0) > 1e-6 and abs(speed_factor - 1.0) <= 1e-5:
-        # Разброс скорости применяем только когда человек не задал её сам:
-        # его настройка важнее случайной.
-        speed_factor = unique['speed']
-    audio_nodes_to_mix = []
-    final_audio_node = None
-    if has_real_audio and not mute_audio:
-        vol_node = "[a_orig_vol]"
-        filter_complex_parts.append(f"{main_audio_stream_label}volume={original_volume}{vol_node}")
-        audio_nodes_to_mix.append(vol_node)
-    if overlay_audio_stream_label:
-        vol_node = "[a_over_vol]"
-        filter_complex_parts.append(f"{overlay_audio_stream_label}volume={overlay_volume}{vol_node}")
-        audio_nodes_to_mix.append(vol_node)
-    if len(audio_nodes_to_mix) > 1:
-        mixed_audio_node = "[a_mixed]"
-        filter_complex_parts.append(
-            f"{''.join(audio_nodes_to_mix)}amix=inputs={len(audio_nodes_to_mix)}:duration=longest[a_mixed]")
-        final_audio_node = mixed_audio_node
-    elif len(audio_nodes_to_mix) == 1:
-        final_audio_node = audio_nodes_to_mix[0]
-    if final_audio_node and abs(speed_factor - 1.0) > 1e-5:
-        speed_audio_node_in = final_audio_node
-        tempo_filters = []
-        current_tempo = speed_factor
-        while current_tempo > 2.0: tempo_filters.append("atempo=2.0"); current_tempo /= 2.0
-        min_tempo = 0.5
-        while current_tempo < min_tempo: tempo_filters.append(f"atempo={min_tempo}"); current_tempo /= min_tempo
-        if abs(current_tempo - 1.0) > 1e-5 and min_tempo <= current_tempo <= 2.0:
-            tempo_filters.append(f"atempo={current_tempo}")
-        if tempo_filters:
-            audio_filters_str = ",".join(tempo_filters)
-            new_audio_node = "[a_speed]"
-            filter_complex_parts.append(f"{speed_audio_node_in}{audio_filters_str}{new_audio_node}")
-            final_audio_node = new_audio_node
-    if abs(speed_factor - 1.0) > 1e-5:
-        new_node_label = "[v_speed]";
-        filter_complex_parts.append(f"{last_video_node}setpts=PTS/{speed_factor}{new_node_label}")
-        last_video_node = new_node_label
-    if overlay_stream_label:
-        pos_params = OVERLAY_POSITIONS.get(overlay_pos, "x=(W-w)/2:y=(H-h)/2")
-        alpha_node = f"[ovl{node_idx}]";
-        node_idx += 1
-        overlay_node = f"[v{node_idx}]";
-        node_idx += 1
-        filter_complex_parts.append(f"{overlay_stream_label}format=rgba{alpha_node}")
-        filter_complex_parts.append(f"{last_video_node}{alpha_node}overlay={pos_params}{overlay_node}")
-        last_video_node = overlay_node
-    filter_complex_parts.append(f"{last_video_node}format=pix_fmts=yuv420p[vout]")
-    if final_audio_node and unique and abs(unique['pitch'] - 1.0) > 1e-6:
-        # Сдвиг тона — единственный приём из отобранных, про который в
-        # исследованиях прямо сказано, что отпечаток звука его не переносит.
-        # Меньше процента на слух не различимо.
-        filter_complex_parts.append(
-            f"{final_audio_node}rubberband=pitch={unique['pitch']}[apitch]")
-        final_audio_node = '[apitch]'
-    if final_audio_node:
-        filter_complex_parts.append(f"{final_audio_node}anull[aout]")
-    fc_string = ";".join(filter(None, filter_complex_parts))
-    cmd.extend(["-filter_complex", fc_string])
-    cmd.extend(["-map", "[vout]"])
-    if final_audio_node:
-        cmd.extend(["-map", "[aout]"])
-        cmd.extend(["-c:a", "aac", "-b:a", "128k"])
-    else:
-        cmd.append("-an")
-        if is_gif_input:
-            cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-shortest"])
-    cmd.extend(["-c:v", codec])
-    quality = unique['crf'] if unique else 24
-    if "nvenc" in codec or "amf" in codec:
-        cmd.extend(["-cq", str(quality)])
-    elif "qsv" in codec:
-        cmd.extend(["-global_quality", str(quality)])
-    else:
-        cmd.extend(["-preset", "veryfast", "-crf", str(quality)])
-    if unique:
-        # Размер группы кадров меняет структуру потока, а не картинку.
-        if unique['gop']:
-            cmd.extend(["-g", str(unique['gop'])])
-        if unique['tail'] > 0:
-            source = get_video_duration(in_path)
-            if source > 0:
-                keep = source - unique['head'] - unique['tail']
-                if keep > 1.0:
-                    cmd.extend(["-t", f"{keep:.3f}"])
-    if strip_metadata: cmd.extend(["-map_metadata", "-1", "-map_chapters", "-1"])
-    # Залипалка подаётся с -stream_loop -1, поэтому без -shortest рендер не
-    # закончится никогда: длину должно задавать основное видео.
-    if use_split_screen or (not is_gif_input and not overlay_audio_path):
-        cmd.append("-shortest")
-    final_cmd = ["-y"] + cmd
-    final_cmd.append(out_path)
     duration = get_video_duration(in_path)
-    run_ffmpeg(final_cmd, input_file_for_log=in_path, duration=duration, progress_callback=progress_callback)
+    subtitle_filter = (build_subtitle_filter(srt_path, subtitle_style)
+                       if srt_path and subtitle_style else None)
+    cmd = build_render_command(
+        in_path, out_path,
+        filter_templates=resolve_filter_templates(filters),
+        zoom_factor=zoom_p / 100.0,
+        speed_factor=speed_p / 100.0,
+        overlay_file=overlay_file,
+        overlay_pos=overlay_pos,
+        output_format=output_format,
+        blur_background=blur_background,
+        mute_audio=mute_audio,
+        strip_metadata=strip_metadata,
+        codec=codec,
+        subtitle_filter=subtitle_filter,
+        crop_filter=crop_filter,
+        overlay_audio_path=overlay_audio_path,
+        original_volume=original_volume,
+        overlay_volume=overlay_volume,
+        filler_path=filler_path,
+        split_content_height=split_content_height,
+        content_on_top=content_on_top,
+        unique=unique,
+        source_duration=duration,
+    )
+    run_ffmpeg(cmd, input_file_for_log=in_path, duration=duration, progress_callback=progress_callback)
 
 
 def generate_preview(
@@ -657,114 +408,20 @@ def generate_preview(
         split_content_height: int = 1080,
         content_on_top: bool = True
 ):
-    is_gif_input = in_path.lower().endswith('.gif')
     duration = get_video_duration(in_path)
-    mid_point = duration / 2 if duration > 0 and not is_gif_input else 0
-    cmd = ["-y"]
-    if not is_gif_input:
-        cmd.extend(["-ss", str(mid_point)])
-    input_files = ["-i", in_path]
-    has_filler = bool(filler_path) and os.path.exists(filler_path)
-    if has_filler:
-        input_files.extend(["-i", filler_path])
-    if overlay_file and os.path.exists(overlay_file):
-        input_files.extend(["-i", overlay_file])
-    cmd.extend(input_files)
-    filter_complex_parts = []
-    main_video_stream_label = "[0:v]"
-    filler_stream_label = "[1:v]" if has_filler else None
-    overlay_index = 2 if has_filler else 1
-    overlay_stream_label = (f"[{overlay_index}:v]"
-                            if overlay_file and os.path.exists(overlay_file) else None)
-    last_video_node = main_video_stream_label
-    node_idx = 0
-    if crop_filter:
-        new_node_label = f"[v{node_idx}]"
-        filter_complex_parts.append(f"{last_video_node}{crop_filter}{new_node_label}")
-        last_video_node = new_node_label
-        node_idx += 1
-    target_w, target_h = REELS_WIDTH, REELS_HEIGHT
-    is_reels_format = (output_format == REELS_FORMAT_NAME)
-    if is_reels_format:
-        if filler_stream_label:
-            filter_complex_parts.append(
-                build_split_screen_filter(
-                    last_video_node, filler_stream_label,
-                    split_content_height, content_on_top))
-        elif blur_background:
-            filter_complex_parts.append(
-                f"{last_video_node}split[original][original_copy];"
-                f"[original_copy]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
-                f"crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})/2,"
-                f"gblur=sigma=25[bg];"
-                f"[original]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease[fg];"
-                f"[bg][fg]overlay=x=(W-w)/2:y=(H-h)/2[formatted]"
-            )
-        else:
-            filter_complex_parts.append(
-                f"{last_video_node}scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-                f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black[formatted]"
-            )
-        last_video_node = "[formatted]"
-    is_random_filter_in_list = "Случайный фильтр" in filters
-    for f_name in filters:
-        f_template = FILTERS.get(f_name)
-        if not f_template or f_name == "Нет фильтра":
-            continue
-        if is_random_filter_in_list and f_name != "Случайный фильтр":
-            continue
-        final_template = ""
-        if f_name == "Случайный фильтр":
-            final_template = FILTERS["Сепия"]
-        elif f_name == "Случ. цвет (яркость/контраст/...)":
-            br = 0.1;
-            ct = 1.1;
-            sat = 1.1;
-            hue = 2
-            final_template = f_template.format(br=br, ct=ct, sat=sat, hue=hue)
-        else:
-            final_template = f_template
-        if final_template:
-            new_node_label = f"[v{node_idx}]"
-            filter_complex_parts.append(f"{last_video_node}{final_template}{new_node_label}")
-            last_video_node = new_node_label
-            node_idx += 1
-    zoom_factor = zoom_p / 100.0
-    if abs(zoom_factor - 1.0) > 1e-5:
-        if zoom_factor >= 1.0:
-            scale_node = f"[v{node_idx}]";
-            node_idx += 1
-            filter_complex_parts.append(
-                f"{last_video_node}scale=iw*{zoom_factor}:ih*{zoom_factor}:flags=bicubic{scale_node}")
-            crop_node = f"[v{node_idx}]";
-            node_idx += 1
-            if is_reels_format:
-                filter_complex_parts.append(
-                    f"{scale_node}crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})/2{crop_node}")
-            else:
-                filter_complex_parts.append(
-                    f"{scale_node}crop=iw/{zoom_factor}:ih/{zoom_factor}:(in_w-iw/{zoom_factor})/2:(in_h-ih/{zoom_factor})/2{crop_node}")
-            last_video_node = crop_node
-        else:
-            scale_node = f"[v{node_idx}]";
-            node_idx += 1
-            filter_complex_parts.append(
-                f"{last_video_node}scale=iw*{zoom_factor}:ih*{zoom_factor}:flags=bicubic{scale_node}")
-            last_video_node = scale_node
-    if overlay_stream_label:
-        pos_params = OVERLAY_POSITIONS.get(overlay_pos, "x=(W-w)/2:y=(H-h)/2")
-        alpha_node = f"[ovl{node_idx}]";
-        node_idx += 1
-        overlay_node = f"[v{node_idx}]";
-        node_idx += 1
-        filter_complex_parts.append(f"{overlay_stream_label}format=rgba{alpha_node}")
-        filter_complex_parts.append(f"{last_video_node}{alpha_node}overlay={pos_params}{overlay_node}")
-        last_video_node = overlay_node
-    filter_complex_parts.append(f"{last_video_node}format=rgba[vout]")
-    fc_string = ";".join(filter(None, filter_complex_parts))
-    if fc_string:
-        cmd.extend(["-filter_complex", fc_string])
-        cmd.extend(["-map", "[vout]"])
-    cmd.extend(["-vframes", "1"])
-    cmd.append(out_path)
+    is_gif_input = in_path.lower().endswith('.gif')
+    cmd = build_preview_command(
+        in_path, out_path,
+        filter_templates=resolve_filter_templates(filters, preview=True),
+        zoom_factor=zoom_p / 100.0,
+        overlay_file=overlay_file,
+        overlay_pos=overlay_pos,
+        output_format=output_format,
+        blur_background=blur_background,
+        crop_filter=crop_filter,
+        filler_path=filler_path,
+        split_content_height=split_content_height,
+        content_on_top=content_on_top,
+        seek_seconds=duration / 2 if duration > 0 and not is_gif_input else 0,
+    )
     run_ffmpeg(cmd, input_file_for_log=in_path)
