@@ -310,20 +310,27 @@ def build_render_command(
         content_on_top: bool = True,
         unique: Optional[Dict] = None,
         source_duration: float = 0.0,
+        has_audio: bool = True,
 ) -> List[str]:
     """Аргументы ffmpeg (без пути к самому ffmpeg) для обработки одного файла."""
     is_gif_input = in_path.lower().endswith('.gif')
+    has_overlay_audio = bool(overlay_audio_path) and os.path.exists(overlay_audio_path)
     cmd = []
     input_count = 0
 
     if is_gif_input:
-        cmd.extend(["-stream_loop", "-1", "-i", in_path])
+        # GIF крутим по кругу только под наложенную музыку: без неё у
+        # бесконечного потока нет длины, и рендер не закончился бы.
+        if has_overlay_audio:
+            cmd.extend(["-stream_loop", "-1"])
+        cmd.extend(["-i", in_path])
         main_audio_label = None
     else:
         if unique and unique['head'] > 0:
             cmd.extend(["-ss", f"{unique['head']:.3f}"])
         cmd.extend(["-i", in_path])
-        main_audio_label = "[0:a]"
+        # [0:a] у файла без звуковой дорожки роняет весь граф.
+        main_audio_label = "[0:a]" if has_audio else None
     input_count += 1
 
     # Фоновый ролик для разделения экрана. Зацикливаем: залипалки обычно
@@ -344,7 +351,7 @@ def build_render_command(
         input_count += 1
 
     overlay_audio_label = None
-    if overlay_audio_path and os.path.exists(overlay_audio_path):
+    if has_overlay_audio:
         cmd.extend(["-i", overlay_audio_path])
         overlay_audio_label = f"[{input_count}:a]"
         input_count += 1
@@ -381,8 +388,6 @@ def build_render_command(
         cmd.extend(["-map", audio_out, "-c:a", "aac", "-b:a", "128k"])
     else:
         cmd.append("-an")
-        if is_gif_input:
-            cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-shortest"])
 
     cmd.extend(["-c:v", codec])
     cmd.extend(quality_args(codec, unique['crf'] if unique else 24))
@@ -398,7 +403,7 @@ def build_render_command(
         cmd.extend(["-map_metadata", "-1", "-map_chapters", "-1"])
     # Залипалка подаётся с -stream_loop -1, поэтому без -shortest рендер не
     # закончится никогда: длину должно задавать основное видео.
-    if graph.uses_split_screen or (not is_gif_input and not overlay_audio_path):
+    if graph.uses_split_screen or is_gif_input == has_overlay_audio:
         cmd.append("-shortest")
     return ["-y"] + cmd + [out_path]
 

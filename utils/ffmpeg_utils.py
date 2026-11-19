@@ -238,6 +238,24 @@ def get_video_duration(path: str) -> float:
         return 0.0
 
 
+def has_audio_stream(path: str) -> bool:
+    """Есть ли в файле звуковая дорожка. При сбое проверки считаем, что есть."""
+    if not FFPROBE_PATH_EFFECTIVE:
+        return True
+    cmd = [FFPROBE_PATH_EFFECTIVE, "-v", "error", "-select_streams", "a",
+           "-show_entries", "stream=index", "-of", "csv=p=0", path]
+    try:
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30,
+                                stdin=subprocess.DEVNULL, creationflags=creationflags)
+        if result.returncode != 0:
+            return True
+        return bool(result.stdout.strip())
+    except Exception as e:
+        logger.warning(f"Audio probe failed for {os.path.basename(path)}: {e}")
+        return True
+
+
 def probe_encoder(codec: str, timeout: int = 20) -> bool:
     """Проверяет, что кодировщик реально работает на этой машине.
 
@@ -390,6 +408,7 @@ def process_single(
         content_on_top=content_on_top,
         unique=unique,
         source_duration=duration,
+        has_audio=has_audio_stream(in_path),
     )
     run_ffmpeg(cmd, input_file_for_log=in_path, duration=duration, progress_callback=progress_callback)
 

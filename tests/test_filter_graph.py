@@ -156,3 +156,40 @@ def test_graph_runs_in_ffmpeg(clip, tmp_path, blur):
     width, height, duration = probe(out)
     assert (width, height) == (1080, 1920)
     assert duration == pytest.approx(2 / 1.25, abs=0.15)
+
+
+def test_video_without_audio_track_has_no_audio_graph():
+    cmd = build_render_command("in.mp4", "out.mp4", [], 1.0, 1.0, None, "", ORIGINAL, False,
+                               has_audio=False)
+    assert "[0:a]" not in graph_of(cmd)
+    assert "-an" in cmd
+
+
+def test_gif_without_music_is_not_looped_forever():
+    cmd = build_render_command("in.gif", "out.mp4", [], 1.0, 1.0, None, "", ORIGINAL, False)
+    assert "-stream_loop" not in cmd
+    assert "anullsrc" not in " ".join(cmd)
+
+
+def test_gif_with_music_loops_until_music_ends(tmp_path):
+    music = tmp_path / "m.mp3"
+    music.write_bytes(b"x")
+    cmd = build_render_command("in.gif", "out.mp4", [], 1.0, 1.0, None, "", ORIGINAL, False,
+                               overlay_audio_path=str(music))
+    assert cmd[cmd.index("-stream_loop") + 1] == "-1"
+    assert "-shortest" in cmd
+
+
+@needs_ffmpeg
+def test_silent_video_and_gif_render(tmp_path):
+    from conftest import make_clip
+    silent = make_clip(tmp_path / "silent.mp4", seconds=1, audio=False)
+    gif = tmp_path / "anim.gif"
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=size=160x120:rate=10:duration=1", str(gif)], check=True)
+    for source, has_audio in ((silent, False), (str(gif), False)):
+        out = tmp_path / ("out_" + source.split("\\")[-1].split("/")[-1] + ".mp4")
+        cmd = build_render_command(source, str(out), [], 1.0, 1.0, None, "", REELS_FORMAT_NAME, False,
+                                   has_audio=has_audio)
+        subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True, timeout=60)
+        assert probe(out)[:2] == (1080, 1920)
