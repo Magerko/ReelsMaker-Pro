@@ -193,3 +193,10 @@ def test_silent_video_and_gif_render(tmp_path):
                                    has_audio=has_audio)
         subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True, timeout=60)
         assert probe(out)[:2] == (1080, 1920)
+
+
+def test_random_filter_never_yields_unformatted_template():
+    rng = random.Random(0)
+    for _ in range(500):
+        for template in resolve_filter_templates(["Случайный фильтр"], rng=rng):
+            assert "{" not in template and template != "RANDOM_PLACEHOLDER"

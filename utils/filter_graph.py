@@ -41,9 +41,10 @@ def resolve_filter_templates(names: Sequence[str], rng=None, preview: bool = Fal
             if preview:
                 resolved = FILTERS["Сепия"]
             else:
+                # Случайный цвет исключён: его шаблон с подстановками и
+                # без них не разбирается ffmpeg.
                 candidates = [key for key, value in FILTERS.items()
-                              if value and key not in (NO_FILTER, RANDOM_FILTER,
-                                                       "Случ. цвет (яркость/контраст/...")]
+                              if value and key not in (NO_FILTER, RANDOM_FILTER, RANDOM_COLOR_FILTER)]
                 if candidates:
                     resolved = FILTERS[rng.choice(candidates)]
         elif name == RANDOM_COLOR_FILTER:
