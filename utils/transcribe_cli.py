@@ -70,8 +70,41 @@ def load_model(model_name, device):
     return WhisperModel(model_name, device='cpu', compute_type='int8'), 'cpu'
 
 
+def read_wav_samples(path):
+    """16-битный WAV в float32 для модели — без PyAV.
+
+    faster-whisper 1.2.1 открывает файлы через av.open(metadata_errors=...),
+    а PyAV 19 этот аргумент уже не принимает: на свежей установке
+    распознавание падало на первом же файле. Звук и так готовит ffmpeg в
+    нужном виде (16 кГц, моно), поэтому читаем его сами.
+    """
+    import wave
+
+    import numpy
+
+    with wave.open(path, 'rb') as handle:
+        if handle.getsampwidth() != 2:
+            return None
+        channels = handle.getnchannels()
+        rate = handle.getframerate()
+        data = numpy.frombuffer(handle.readframes(handle.getnframes()), dtype=numpy.int16)
+    if rate != 16000:
+        return None
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1)
+    return data.astype(numpy.float32) / 32768.0
+
+
 def transcribe(model, args, language):
-    segments, info = model.transcribe(args.audio, language=language, word_timestamps=True)
+    audio = args.audio
+    if audio.lower().endswith('.wav'):
+        try:
+            samples = read_wav_samples(audio)
+        except Exception:
+            samples = None
+        if samples is not None:
+            audio = samples
+    segments, info = model.transcribe(audio, language=language, word_timestamps=True)
 
     total = getattr(info, 'duration', 0) or 0
     lines = []

@@ -52,6 +52,17 @@ def test_failure_mid_file_on_gpu_is_redone_on_cpu(monkeypatch, fake_whisper, tmp
     assert "DEVICE cpu" in capsys.readouterr().err
 
 
+def test_read_wav_samples(tmp_path):
+    path = tmp_path / "a.wav"
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes((b"\x00\x40") * 1600)
+    samples = transcribe_cli.read_wav_samples(str(path))
+    assert samples.shape == (1600,) and abs(float(samples[0]) - 0.5) < 1e-6
+
+
 @pytest.mark.skipif(not os.environ.get("REELSMAKER_WHISPER_TEST"),
                     reason="downloads the tiny model; set REELSMAKER_WHISPER_TEST=1")
 def test_real_tiny_model(tmp_path):
