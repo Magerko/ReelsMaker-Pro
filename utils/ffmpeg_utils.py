@@ -7,9 +7,11 @@ import platform
 import shlex
 import shutil
 import re
+import tempfile
 from typing import List, Optional, Tuple, Dict, Callable
 import logging
 from collections import deque
+from contextlib import contextmanager
 
 from .cancel import CancelToken, Cancelled, tracked
 from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, REELS_FORMAT_NAME, VIDEO_EXTENSIONS
@@ -89,9 +91,33 @@ def _hidden_window_flags():
     return subprocess.CREATE_NO_WINDOW, startupinfo
 
 
+@contextmanager
+def subtitle_workdir(srt_path: Optional[str]):
+    """Yields (folder, name) of a copy of the subtitles, or (None, None).
+
+    The subtitle path goes into the filter graph, where an apostrophe, a comma
+    or a colon mean something. I copy the file under a neutral name and run
+    ffmpeg inside that folder, so neither the profile path (O'Brien) nor the
+    file name ever reaches the graph.
+    """
+    if not srt_path:
+        yield None, None
+        return
+    ext = os.path.splitext(srt_path)[1].lower()
+    if not re.fullmatch(r"\.[a-z0-9]{1,5}", ext):
+        ext = ".srt"
+    work_dir = tempfile.mkdtemp(prefix="reelsmaker_subs_")
+    try:
+        name = "subs" + ext
+        shutil.copyfile(srt_path, os.path.join(work_dir, name))
+        yield work_dir, name
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def run_ffmpeg(cmd: List[str], input_file_for_log: str = "input", duration: float = 0,
                progress_callback: Optional[Callable[[int], None]] = None,
-               cancel_token: Optional[CancelToken] = None):
+               cancel_token: Optional[CancelToken] = None, cwd: Optional[str] = None):
     if not FFMPEG_PATH_EFFECTIVE:
         raise FileNotFoundError("FFmpeg executable not found. Cannot run command.")
     if cancel_token:
@@ -116,7 +142,7 @@ def run_ffmpeg(cmd: List[str], input_file_for_log: str = "input", duration: floa
             final_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace',
             creationflags=creationflags, startupinfo=startupinfo, bufsize=1,
-            cwd=os.path.dirname(FFMPEG_PATH_EFFECTIVE))
+            cwd=cwd or os.path.dirname(FFMPEG_PATH_EFFECTIVE))
     except FileNotFoundError:
         raise FileNotFoundError(
             f"FFmpeg executable not found at '{FFMPEG_PATH_EFFECTIVE}'. "
@@ -438,37 +464,44 @@ def process_single(
     # Значения разыгрываются на каждый файл заново. Постоянный набор правок
     # сам становится приметой: по ней вычисляли партии роликов из телеграм-ботов.
     unique = build_uniquify_plan(in_path, uniquify_methods) if uniquify else None
+    # ffmpeg runs in the subtitle folder, so every other path must be absolute.
+    in_path, out_path, overlay_file, overlay_audio_path, filler_path = (
+        _absolute(p) for p in (in_path, out_path, overlay_file, overlay_audio_path, filler_path))
     duration = get_video_duration(in_path)
-    subtitle_filter = build_subtitle_filter(srt_path, subtitle_style) if srt_path else None
-    cmd = build_render_command(
-        in_path, out_path,
-        filter_templates=resolve_filter_templates(filters),
-        zoom_factor=zoom_p / 100.0,
-        speed_factor=speed_p / 100.0,
-        overlay_file=overlay_file,
-        overlay_pos=overlay_pos,
-        output_format=output_format,
-        blur_background=blur_background,
-        mute_audio=mute_audio,
-        strip_metadata=strip_metadata,
-        codec=codec,
-        subtitle_filter=subtitle_filter,
-        crop_filter=crop_filter,
-        overlay_audio_path=overlay_audio_path,
-        original_volume=original_volume,
-        overlay_volume=overlay_volume,
-        filler_path=filler_path,
-        split_content_height=split_content_height,
-        content_on_top=content_on_top,
-        unique=unique,
-        source_duration=duration,
-        has_audio=has_audio_stream(in_path),
-        face_keypoints=face_keypoints,
-    )
-    # Прогресс считается по времени выходного файла, а скорость его меняет.
-    output_duration = duration / (speed_p / 100.0) if speed_p > 0 else duration
-    run_ffmpeg(cmd, input_file_for_log=in_path, duration=output_duration,
-               progress_callback=progress_callback, cancel_token=cancel_token)
+    with subtitle_workdir(srt_path) as (work_dir, subtitle_name):
+        cmd = build_render_command(
+            in_path, out_path,
+            filter_templates=resolve_filter_templates(filters),
+            zoom_factor=zoom_p / 100.0,
+            speed_factor=speed_p / 100.0,
+            overlay_file=overlay_file,
+            overlay_pos=overlay_pos,
+            output_format=output_format,
+            blur_background=blur_background,
+            mute_audio=mute_audio,
+            strip_metadata=strip_metadata,
+            codec=codec,
+            subtitle_filter=build_subtitle_filter(subtitle_name, subtitle_style) if subtitle_name else None,
+            crop_filter=crop_filter,
+            overlay_audio_path=overlay_audio_path,
+            original_volume=original_volume,
+            overlay_volume=overlay_volume,
+            filler_path=filler_path,
+            split_content_height=split_content_height,
+            content_on_top=content_on_top,
+            unique=unique,
+            source_duration=duration,
+            has_audio=has_audio_stream(in_path),
+            face_keypoints=face_keypoints,
+        )
+        # Прогресс считается по времени выходного файла, а скорость его меняет.
+        output_duration = duration / (speed_p / 100.0) if speed_p > 0 else duration
+        run_ffmpeg(cmd, input_file_for_log=in_path, duration=output_duration,
+                   progress_callback=progress_callback, cancel_token=cancel_token, cwd=work_dir)
+
+
+def _absolute(path: Optional[str]) -> Optional[str]:
+    return os.path.abspath(path) if path else path
 
 
 def generate_preview(
@@ -488,6 +521,8 @@ def generate_preview(
         subtitle_style: Optional[Dict] = None,
         face_crop: bool = False,
 ):
+    in_path, out_path, overlay_file, filler_path = (
+        _absolute(p) for p in (in_path, out_path, overlay_file, filler_path))
     duration = get_video_duration(in_path)
     is_gif_input = in_path.lower().endswith('.gif')
     seek = duration / 2 if duration > 0 and not is_gif_input else 0
@@ -498,20 +533,21 @@ def generate_preview(
         face_keypoints = detect_face_track(
             in_path, FFMPEG_PATH_EFFECTIVE, os.path.dirname(os.path.abspath(out_path)),
             crop_filter=crop_filter, start=seek, duration=1.0)
-    cmd = build_preview_command(
-        in_path, out_path,
-        filter_templates=resolve_filter_templates(filters, preview=True),
-        zoom_factor=zoom_p / 100.0,
-        overlay_file=overlay_file,
-        overlay_pos=overlay_pos,
-        output_format=output_format,
-        blur_background=blur_background,
-        crop_filter=crop_filter,
-        filler_path=filler_path,
-        split_content_height=split_content_height,
-        content_on_top=content_on_top,
-        seek_seconds=seek,
-        subtitle_filter=build_subtitle_filter(srt_path, subtitle_style) if srt_path else None,
-        face_keypoints=face_keypoints,
-    )
-    run_ffmpeg(cmd, input_file_for_log=in_path)
+    with subtitle_workdir(srt_path) as (work_dir, subtitle_name):
+        cmd = build_preview_command(
+            in_path, out_path,
+            filter_templates=resolve_filter_templates(filters, preview=True),
+            zoom_factor=zoom_p / 100.0,
+            overlay_file=overlay_file,
+            overlay_pos=overlay_pos,
+            output_format=output_format,
+            blur_background=blur_background,
+            crop_filter=crop_filter,
+            filler_path=filler_path,
+            split_content_height=split_content_height,
+            content_on_top=content_on_top,
+            seek_seconds=seek,
+            subtitle_filter=build_subtitle_filter(subtitle_name, subtitle_style) if subtitle_name else None,
+            face_keypoints=face_keypoints,
+        )
+        run_ffmpeg(cmd, input_file_for_log=in_path, cwd=work_dir)
