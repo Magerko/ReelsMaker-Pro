@@ -143,6 +143,8 @@
   "preview.refresh": "Оновити перегляд",
   "report.cancelled": "Зупинено користувачем.",
   "report.fatal": "Обробка не почалася: {error}",
+  "report.no_audio_subtitles": "Немає звуку — субтитри пропущено.",
+  "report.notes": "Зауважень: {count}.",
   "report.see_details": "Подробиці щодо кожного файлу — нижче.",
   "report.skipped": "Не оброблено: {count}.",
   "report.summary": "Успішно: {ok}, помилок: {failed}.",

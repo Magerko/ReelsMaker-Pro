@@ -109,3 +109,35 @@ def test_stop_kills_running_ffmpeg(qapp, tmp_path):
     assert report.cancelled and not report.succeeded and not report.failed
     assert not os.listdir(tmp_path / "out")
     assert worker._temp_dir is None
+
+
+@pytest.mark.parametrize("code,text", [
+    (0, "0"), (1, "1"), (183, "183"), (4294967274, "-22"), (3199971767, "-1094995529"),
+    (3221225477, "0xC0000005"), (3221225725, "0xC00000FD"), (-22, "-22"),
+])
+def test_exit_code_is_readable(code, text):
+    from utils.ffmpeg_utils import FFmpegError, format_exit_code
+    assert format_exit_code(code) == text
+    assert f"(code {text})" in describe_error(FFmpegError(code, "x.mp4", ["boom"]))
+
+
+@needs_ffmpeg
+def test_whisper_skips_files_without_sound(qapp, tmp_path):
+    import subprocess
+    from conftest import FFMPEG
+    silent = make_clip(tmp_path / "silent.mp4", seconds=1, audio=False)
+    gif = str(tmp_path / "anim.gif")
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=size=160x120:rate=10:duration=1", gif], check=True)
+    # No model is needed: a file without sound must never reach the recogniser.
+    worker = make_worker([silent, gif], tmp_path / "out", subtitle_settings={
+        "mode": "whisper", "model": "tiny", "language": "en", "words_per_line": 3, "device": "cpu"})
+    reports = []
+    worker.batch_finished.connect(reports.append)
+    worker.run()
+
+    report = reports[0]
+    assert report.ok and len(report.succeeded) == 2 and not report.failed
+    assert [note.name for note in report.notes] == ["silent.mp4", "anim.gif"]
+    assert "No sound, subtitles skipped." in report.details()
+    assert report.summary() == "Succeeded: 2, failed: 0. Notes: 2."

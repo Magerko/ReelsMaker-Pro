@@ -2,7 +2,7 @@ import logging
 from typing import Callable, Optional
 
 from .cancel import CancelToken
-from .ffmpeg_utils import run_ffmpeg
+from .ffmpeg_utils import format_exit_code, run_ffmpeg
 from .i18n import tr
 from .transcribe_cli import WORKER_FLAG
 from .worker_process import WorkerError, run_worker
@@ -68,7 +68,7 @@ def generate_srt_from_whisper(
         run_worker(arguments, progress_callback, cancel_token, 'transcriber')
     except WorkerError as error:
         raise RuntimeError(tr("error.transcribe",
-                              error=error.message or tr("error.exit_code", code=error.code))) from None
+                              error=error.message or tr("error.exit_code", code=format_exit_code(error.code)))) from None
 
     logger.info(f"SRT file saved to {srt_path}")
     return srt_path

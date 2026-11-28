@@ -56,15 +56,27 @@ _PROGRESS_KEYS = frozenset((
 _TIME_RE = re.compile(r"out_time_(?:ms|us)=(\d+)")
 
 
+def format_exit_code(code) -> str:
+    """Код возврата так, как его поймёт человек: -22, а не 4294967274."""
+    # Windows hands me exit codes as unsigned 32-bit numbers. ffmpeg's AVERROR
+    # values are negative ints; crashes are NTSTATUS codes, readable only in hex.
+    if not isinstance(code, int) or code < 2 ** 31:
+        return str(code)
+    if 0xC0000000 <= code <= 0xC0FFFFFF:
+        return f"0x{code:08X}"
+    return str(code - 2 ** 32)
+
+
 class FFmpegError(RuntimeError):
     """ffmpeg завершился с ошибкой; tail — последние строки его вывода."""
 
     def __init__(self, returncode: int, input_name: str, tail: List[str]):
         self.returncode = returncode
+        self.code_text = format_exit_code(returncode)
         self.input_name = input_name
         self.tail = list(tail)
         details = "\n".join(self.tail[-15:])
-        super().__init__(f"FFmpeg exited with code {returncode} on '{input_name}'"
+        super().__init__(f"FFmpeg exited with code {self.code_text} on '{input_name}'"
                          + (f":\n{details}" if details else ""))
 
 

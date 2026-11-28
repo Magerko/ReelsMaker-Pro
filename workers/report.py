@@ -25,6 +25,8 @@ class BatchReport:
     failed: List[FileFailure] = field(default_factory=list)
     cancelled: bool = False
     fatal: Optional[str] = None
+    # I keep files done with a caveat (say, without subtitles) apart from failures.
+    notes: List[FileFailure] = field(default_factory=list)
 
     @property
     def skipped(self) -> int:
@@ -42,17 +44,22 @@ class BatchReport:
             text = tr("report.cancelled") + " " + text
             if self.skipped:
                 text += " " + tr("report.skipped", count=self.skipped)
+        if self.notes:
+            text += " " + tr("report.notes", count=len(self.notes))
         return text
 
     def details(self) -> str:
-        return "\n\n".join(f"{failure.name}:\n{failure.message}" for failure in self.failed)
+        blocks = [f"{failure.name}:\n{failure.message}" for failure in self.failed]
+        blocks += [f"{note.name}: {note.message}" for note in self.notes]
+        return "\n\n".join(blocks)
 
 
 def describe_error(error: Exception) -> str:
     """Короткое объяснение для человека; хвост лога ffmpeg — если он есть."""
     tail = getattr(error, "tail", None)
     if tail:
-        return tr("error.ffmpeg", code=getattr(error, "returncode", "?"), log="\n".join(tail[-8:]))
+        code = getattr(error, "code_text", None) or getattr(error, "returncode", "?")
+        return tr("error.ffmpeg", code=code, log="\n".join(tail[-8:]))
     if isinstance(error, FileNotFoundError):
         return tr("error.not_found", error=error)
     if isinstance(error, subprocess.CalledProcessError) and error.output:

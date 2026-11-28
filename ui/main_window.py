@@ -1249,15 +1249,18 @@ class ProcessingWidgetContent(QWidget):
         self.progress_bar.setValue(100 if report.ok else self.progress_bar.value())
         self.status_label.setText(report.summary())
         self.last_report = report
-        if report.ok:
+        if report.ok and not report.notes:
             QMessageBox.information(self, tr("report.title_done"), report.summary())
             return
         box = QMessageBox(self)
-        box.setWindowTitle(tr("report.title_stopped") if report.cancelled and not report.failed
-                           else tr("report.title_problems"))
+        if report.ok:
+            box.setWindowTitle(tr("report.title_done"))
+        else:
+            box.setWindowTitle(tr("report.title_stopped") if report.cancelled and not report.failed
+                               else tr("report.title_problems"))
         box.setIcon(QMessageBox.Warning if (report.failed or report.fatal) else QMessageBox.Information)
         box.setText(report.summary())
-        if report.failed:
+        if report.failed or report.notes:
             box.setInformativeText(tr("report.see_details"))
             box.setDetailedText(report.details())
         box.exec_()

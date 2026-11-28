@@ -143,6 +143,8 @@
   "preview.refresh": "Обновить предпросмотр",
   "report.cancelled": "Остановлено пользователем.",
   "report.fatal": "Обработка не началась: {error}",
+  "report.no_audio_subtitles": "Нет звука — субтитры пропущены.",
+  "report.notes": "Замечаний: {count}.",
   "report.see_details": "Подробности по каждому файлу — ниже.",
   "report.skipped": "Не обработано: {count}.",
   "report.summary": "Успешно: {ok}, ошибок: {failed}.",

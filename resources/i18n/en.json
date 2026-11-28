@@ -143,6 +143,8 @@
   "preview.refresh": "Refresh preview",
   "report.cancelled": "Stopped by user.",
   "report.fatal": "Processing could not start: {error}",
+  "report.no_audio_subtitles": "No sound, subtitles skipped.",
+  "report.notes": "Notes: {count}.",
   "report.see_details": "Details for each file are below.",
   "report.skipped": "Not processed: {count}.",
   "report.summary": "Succeeded: {ok}, failed: {failed}.",

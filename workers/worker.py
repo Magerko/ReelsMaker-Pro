@@ -13,7 +13,8 @@ from utils.cancel import CancelToken, Cancelled
 from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT, REELS_FORMAT_NAME
 from utils.face_crop import detect_face_track
 from utils.ffmpeg_utils import (
-    FFMPEG_PATH_EFFECTIVE, detect_crop_dimensions, get_video_duration, pick_random_filler, process_single,
+    FFMPEG_PATH_EFFECTIVE, detect_crop_dimensions, get_video_duration, has_audio_stream, pick_random_filler,
+    process_single,
 )
 from utils.i18n import tr
 from utils.subtitle_style import write_highlight_ass
@@ -39,6 +40,7 @@ class Prepared:
     srt_path: Optional[str] = None
     face_keypoints: Optional[list] = None
     temp_files: List[str] = field(default_factory=list)
+    note: Optional[str] = None
 
     def cleanup(self):
         for path in self.temp_files:
@@ -209,7 +211,12 @@ class Worker(QThread):
                 self._track_face(index, prepared)
 
             mode = self.subtitle_settings.get("mode")
-            if mode == "whisper":
+            if mode == "whisper" and not has_audio_stream(path):
+                # Nothing to transcribe: I render the file without subtitles
+                # instead of failing it on an empty audio extraction.
+                logger.info("No audio in %s, subtitles skipped", path)
+                prepared.note = tr("report.no_audio_subtitles")
+            elif mode == "whisper":
                 stem = f"{index:04d}"
                 audio_path = os.path.join(self._temp_dir, f"{stem}.wav")
                 srt_path = os.path.join(self._temp_dir, f"{stem}.srt")
@@ -362,6 +369,8 @@ class Worker(QThread):
                     self._render(index, prepared, out_path)
                     report.succeeded.append(out_path)
                     self.output_paths.append(out_path)
+                    if prepared.note:
+                        report.notes.append(FileFailure(path, prepared.note))
                 except Cancelled:
                     if rendering:
                         self._remove_partial(out_path)
