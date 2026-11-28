@@ -113,7 +113,8 @@ def build_split_screen_filter(
         f"crop={target_w}:{filler_h},setsar=1[sp_filler];"
     )
     order = "[sp_content][sp_filler]" if content_on_top else "[sp_filler][sp_content]"
-    return panels + f"{order}vstack=inputs=2[formatted]"
+    # I loop the filler forever, so the stack has to end with the content.
+    return panels + f"{order}vstack=inputs=2:shortest=1[formatted]"
 
 
 def build_reels_frame(node: str, graph: VideoGraph) -> str:
@@ -384,14 +385,23 @@ def build_render_command(
 
     cmd.extend(["-c:v", codec])
     cmd.extend(quality_args(codec, unique['crf'] if unique else 24))
+    # keep is in source seconds; -t counts output time, so I divide by speed.
+    keep = None
     if unique:
         # Размер группы кадров меняет структуру потока, а не картинку.
         if unique['gop']:
             cmd.extend(["-g", str(unique['gop'])])
         if unique['tail'] > 0 and source_duration > 0:
-            keep = source_duration - unique['head'] - unique['tail']
-            if keep > 1.0:
-                cmd.extend(["-t", f"{keep:.3f}"])
+            trimmed = source_duration - unique['head'] - unique['tail']
+            if trimmed > 1.0:
+                keep = trimmed
+    looped_main = is_gif_input and has_overlay_audio
+    if keep is None and graph.uses_split_screen and source_duration > 0 and not looped_main:
+        # Without an audio stream (-an: silent source, GIF, mute) -shortest cuts
+        # nothing and the looped filler never ends, so I set the length myself.
+        keep = source_duration - (unique['head'] if unique else 0.0)
+    if keep is not None and keep > 0:
+        cmd.extend(["-t", f"{keep / speed_factor:.3f}"])
     if strip_metadata:
         cmd.extend(["-map_metadata", "-1", "-map_chapters", "-1"])
     # Залипалка подаётся с -stream_loop -1, поэтому без -shortest рендер не

@@ -200,3 +200,43 @@ def test_random_filter_never_yields_unformatted_template():
     for _ in range(500):
         for template in resolve_filter_templates(["random"], rng=rng):
             assert "{" not in template and template != "RANDOM_PLACEHOLDER"
+
+
+def test_split_screen_without_audio_has_its_own_length(tmp_path):
+    filler = tmp_path / "filler.mp4"
+    filler.write_bytes(b"x")
+    for kwargs in ({"has_audio": False}, {"mute_audio": True}):
+        cmd = build_render_command("in.mp4", "out.mp4", [], 1.0, 1.0, None, "", REELS_FORMAT_NAME, False,
+                                   filler_path=str(filler), source_duration=12.5, **kwargs)
+        assert "-an" in cmd
+        assert "vstack=inputs=2:shortest=1" in graph_of(cmd)
+        assert cmd[cmd.index("-t") + 1] == "12.500"
+
+
+def test_split_screen_length_follows_speed(tmp_path):
+    filler = tmp_path / "filler.mp4"
+    filler.write_bytes(b"x")
+    cmd = build_render_command("in.mp4", "out.mp4", [], 1.0, 0.5, None, "", REELS_FORMAT_NAME, False,
+                               filler_path=str(filler), source_duration=10.0)
+    assert cmd[cmd.index("-t") + 1] == "20.000"
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("case", ["silent", "gif", "mute"])
+def test_split_screen_render_ends_with_main_video(tmp_path, case):
+    from conftest import make_clip
+    filler = make_clip(tmp_path / "filler.mp4", seconds=0.5, size="320x240")
+    if case == "gif":
+        source = str(tmp_path / "anim.gif")
+        subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                        "-i", "testsrc=size=160x120:rate=10:duration=1.5", source], check=True)
+    else:
+        source = make_clip(tmp_path / "main.mp4", seconds=1.5, size="320x240", audio=case == "mute")
+    duration = probe(source)[2]
+    out = tmp_path / "out.mp4"
+    cmd = build_render_command(source, str(out), [], 1.0, 1.0, None, "", REELS_FORMAT_NAME, False,
+                               mute_audio=case == "mute", filler_path=filler, source_duration=duration,
+                               has_audio=case == "mute", codec="libx264")
+    # Before the fix this render never finished and kept growing the file.
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True, timeout=30)
+    assert probe(out)[2] == pytest.approx(duration, abs=0.15)
