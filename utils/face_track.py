@@ -12,9 +12,15 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 
 MODEL_FILE = 'face_detection_yunet_2026may.onnx'
 SAMPLE_FPS = 2.0
+# Half a second of any sane video decodes far faster than this; silence that
+# long means ffmpeg is stuck, and the caller falls back to the frame centre.
+STALL_SECONDS = 30.0
 ANALYSIS_WIDTH = 640
 MIN_SCORE = 0.6
 STRIDES = (8, 16, 32)
@@ -122,7 +128,8 @@ def read_ppm_frames(stream):
         yield rgb[:, :, ::-1]
 
 
-def track(ffmpeg, video, crop_filter='', start=0.0, duration=0.0, progress=None, detector=None):
+def track(ffmpeg, video, crop_filter='', start=0.0, duration=0.0, progress=None, detector=None,
+          stall_timeout=STALL_SECONDS):
     """Список {"t", "x", "w"} на каждый проанализированный кадр; x=None — лица нет.
 
     t отсчитывается от начала файла, x и w — доли ширины кадра после
@@ -139,24 +146,45 @@ def track(ffmpeg, video, crop_filter='', start=0.0, duration=0.0, progress=None,
         command += ['-t', '%.3f' % duration]
     command += ['-an', '-vf', ','.join(filters), '-c:v', 'ppm', '-f', 'image2pipe', 'pipe:1']
     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               stdin=subprocess.DEVNULL, creationflags=flags)
     samples = []
-    try:
-        for index, frame in enumerate(read_ppm_frames(process.stdout)):
-            found = main_face(detector.detect(frame), frame.shape[1])
-            # fps отдаёт последний кадр своего интервала, то есть кадр из
-            # середины между отсчётами, а не с их начала (проверено на 25 и 30 к/с).
-            samples.append({'t': round(start + (index + 0.5) / SAMPLE_FPS, 3),
-                            'x': None if found is None else round(found[0], 4),
-                            'w': None if found is None else round(found[1], 4)})
-            if progress and duration > 0:
-                progress(min(99, int(index / SAMPLE_FPS / duration * 100)))
-    finally:
-        process.stdout.close()
-        error = process.stderr.read().decode('utf-8', 'replace')
-        process.stderr.close()
-        code = process.wait()
+    # On a damaged file ffmpeg writes a line per broken packet. A stderr pipe
+    # nobody reads fills up, ffmpeg blocks on it and stops sending frames, so
+    # I send stderr to a file and read it only at the end.
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors,
+                                   stdin=subprocess.DEVNULL, creationflags=flags)
+        last_frame = [time.monotonic()]
+        stalled = threading.Event()
+        finished = threading.Event()
+
+        def watchdog():
+            while not finished.wait(0.5):
+                if time.monotonic() - last_frame[0] > stall_timeout:
+                    stalled.set()
+                    process.kill()
+                    return
+
+        threading.Thread(target=watchdog, daemon=True).start()
+        try:
+            for index, frame in enumerate(read_ppm_frames(process.stdout)):
+                last_frame[0] = time.monotonic()
+                faces = detector.detect(frame)
+                found = main_face(faces, frame.shape[1])
+                # fps отдаёт последний кадр своего интервала, то есть кадр из
+                # середины между отсчётами, а не с их начала (проверено на 25 и 30 к/с).
+                samples.append({'t': round(start + (index + 0.5) / SAMPLE_FPS, 3),
+                                'x': None if found is None else round(found[0], 4),
+                                'w': None if found is None else round(found[1], 4)})
+                if progress and duration > 0:
+                    progress(min(99, int(index / SAMPLE_FPS / duration * 100)))
+        finally:
+            finished.set()
+            process.stdout.close()
+            code = process.wait()
+            errors.seek(0)
+            error = errors.read()[-2000:].decode('utf-8', 'replace')
+    if stalled.is_set():
+        raise RuntimeError('no frame from ffmpeg for %d s, giving up' % stall_timeout)
     if code != 0 and not samples:
         raise RuntimeError('ffmpeg exited with %d: %s' % (code, error.strip()[-500:]))
     return samples

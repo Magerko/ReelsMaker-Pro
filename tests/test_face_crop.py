@@ -155,3 +155,59 @@ def test_failed_face_search_falls_back_to_center(clip, tmp_path, monkeypatch):
     assert reports[0].ok
     assert seen["keypoints"] == [(0.0, 0.5)]
     assert probe(worker.output_paths[0])[:2] == (1080, 1920)
+
+
+class NoFaces:
+    def detect(self, frame):
+        return []
+
+
+def run_with_deadline(target, seconds):
+    import threading
+    result = {}
+
+    def body():
+        try:
+            result["value"] = target()
+        except Exception as error:
+            result["error"] = error
+    thread = threading.Thread(target=body, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), "face tracking hung"
+    return result
+
+
+@needs_ffmpeg
+def test_damaged_video_does_not_hang_the_tracker(tmp_path):
+    from conftest import make_clip
+    source = make_clip(tmp_path / "src.mp4", seconds=8, audio=False)
+    data = bytearray(open(source, "rb").read())
+    for offset in range(len(data) // 10, len(data) * 9 // 10, 1500):
+        data[offset:offset + 40] = b"\xff" * 40
+    damaged = tmp_path / "damaged.mp4"
+    damaged.write_bytes(bytes(data))
+    # Several kilobytes of decoder errors used to fill the stderr pipe and
+    # freeze ffmpeg for good.
+    result = run_with_deadline(lambda: face_track.track(FFMPEG, str(damaged), duration=8.0,
+                                                        detector=NoFaces()), 60)
+    assert "error" not in result
+    assert len(result["value"]) >= 10
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(os.name != "nt", reason="uses a Windows named pipe as a silent input")
+def test_tracker_gives_up_when_ffmpeg_sends_nothing():
+    import time
+    import uuid
+    from multiprocessing.connection import Listener
+    name = r"\\.\pipe\rm_stall_" + uuid.uuid4().hex
+    listener = Listener(name, family="AF_PIPE")
+    try:
+        started = time.monotonic()
+        result = run_with_deadline(lambda: face_track.track(FFMPEG, name, detector=NoFaces(),
+                                                            stall_timeout=1.5), 30)
+        assert "no frame from ffmpeg" in str(result.get("error"))
+        assert time.monotonic() - started < 10
+    finally:
+        listener.close()
