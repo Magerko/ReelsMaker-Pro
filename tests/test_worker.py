@@ -141,3 +141,41 @@ def test_whisper_skips_files_without_sound(qapp, tmp_path):
     assert [note.name for note in report.notes] == ["silent.mp4", "anim.gif"]
     assert "No sound, subtitles skipped." in report.details()
     assert report.summary() == "Succeeded: 2, failed: 0. Notes: 2."
+
+
+@needs_ffmpeg
+def test_same_names_never_overwrite_or_delete_results(qapp, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    # A result of an earlier run that must survive untouched.
+    (out / "clip_reels.mp4").write_bytes(b"earlier result")
+    files = []
+    for folder, good in (("day1", True), ("day2", True), ("day3", False)):
+        (tmp_path / folder).mkdir()
+        target = tmp_path / folder / "clip.mp4"
+        if good:
+            make_clip(target, seconds=1)
+        else:
+            target.write_bytes(b"not a video")
+        files.append(str(target))
+    worker = make_worker(files, out)
+    reports = []
+    worker.batch_finished.connect(reports.append)
+    worker.run()
+
+    report = reports[0]
+    assert [os.path.basename(p) for p in report.succeeded] == ["clip_reels_2.mp4", "clip_reels_3.mp4"]
+    assert [f.path for f in report.failed] == [files[2]]
+    assert sorted(os.listdir(out)) == ["clip_reels.mp4", "clip_reels_2.mp4", "clip_reels_3.mp4"]
+    assert (out / "clip_reels.mp4").read_bytes() == b"earlier result"
+    for path in report.succeeded:
+        assert probe(path)[:2] == (1080, 1920)
+
+
+def test_output_plan_is_case_insensitive_and_skips_existing(tmp_path):
+    from workers.worker import plan_output_paths
+    (tmp_path / "a_reels.mp4").write_bytes(b"x")
+    plan = plan_output_paths(["x/a.mp4", "y/a.mov", "z/A.mkv", "b.mp4"], str(tmp_path), REELS_FORMAT_NAME)
+    names = [os.path.basename(p) for p in plan]
+    assert names[0] == "a_reels_2.mp4" and names[3] == "b_reels.mp4"
+    assert len({n.lower() for n in names}) == 4

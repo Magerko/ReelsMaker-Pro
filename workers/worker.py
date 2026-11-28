@@ -33,6 +33,33 @@ def output_path_for(in_path: str, out_dir: str, output_format: str) -> str:
     return out_path
 
 
+def partial_path_for(out_path: str) -> str:
+    stem, ext = os.path.splitext(out_path)
+    return f"{stem}.part{ext}"
+
+
+def plan_output_paths(files: List[str], out_dir: str, output_format: str) -> List[str]:
+    """Distinct output names for the whole batch, decided before it starts.
+
+    day1/clip.mp4 and day2/clip.mp4 (or clip.mp4 and clip.mov) used to write
+    to the same file. I never pick a name that already exists in the output
+    folder either: a result of an earlier run stays untouched.
+    """
+    taken = set()
+    plan = []
+    for path in files:
+        candidate = output_path_for(path, out_dir, output_format)
+        stem, ext = os.path.splitext(candidate)
+        number = 2
+        while (os.path.normcase(candidate) in taken or os.path.exists(candidate)
+               or os.path.exists(partial_path_for(candidate))):
+            candidate = f"{stem}_{number}{ext}"
+            number += 1
+        taken.add(os.path.normcase(candidate))
+        plan.append(candidate)
+    return plan
+
+
 @dataclass
 class Prepared:
     """То, что готовится к рендеру заранее, пока рендерится предыдущий файл."""
@@ -349,6 +376,7 @@ class Worker(QThread):
         # Подготовка следующего файла (распознавание речи) идёт в отдельном
         # потоке, пока ffmpeg рендерит текущий: распознавание и кодирование
         # загружают машину по-разному, и вместе пакет проходит быстрее.
+        out_paths = plan_output_paths(self.files, self.out_dir, self.output_format)
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prepare")
         futures = {}
         try:
@@ -358,26 +386,28 @@ class Worker(QThread):
                     break
                 if index + 1 < total:
                     futures[index + 1] = executor.submit(self._prepare, index + 1)
-                out_path = output_path_for(path, self.out_dir, self.output_format)
+                out_path = out_paths[index]
+                # I render into .part and rename only on success: a failed or
+                # stopped render can then delete just its own leftover.
+                part_path = partial_path_for(out_path)
                 prepared = None
-                # Удалять недописанный файл можно только после старта рендера:
-                # до него на этом месте может лежать прошлый удачный результат.
                 rendering = False
                 try:
                     prepared = futures.pop(index).result()
                     rendering = True
-                    self._render(index, prepared, out_path)
+                    self._render(index, prepared, part_path)
+                    os.replace(part_path, out_path)
                     report.succeeded.append(out_path)
                     self.output_paths.append(out_path)
                     if prepared.note:
                         report.notes.append(FileFailure(path, prepared.note))
                 except Cancelled:
                     if rendering:
-                        self._remove_partial(out_path)
+                        self._remove_partial(part_path)
                     break
                 except Exception as error:
                     if rendering:
-                        self._remove_partial(out_path)
+                        self._remove_partial(part_path)
                     if self._cancel.cancelled:
                         break
                     logger.exception("Failed to process %s", path)
