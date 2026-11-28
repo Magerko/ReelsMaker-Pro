@@ -83,6 +83,19 @@ class FaceDetector:
         return faces
 
 
+def distinct_faces(faces, frame_width):
+    """One (centre x, width) per person as fractions of the frame, largest first.
+
+    YuNet answers with several overlapping anchors per face; I keep the
+    strongest one and drop every box whose centre lies inside a kept one.
+    """
+    kept = []
+    for cx, cy, w, h, score in sorted(faces, key=lambda f: f[2] * f[3] * f[4], reverse=True):
+        if all(abs(cx - kx) > max(w, kw) / 2 or abs(cy - ky) > max(h, kh) / 2 for kx, ky, kw, kh in kept):
+            kept.append((cx, cy, w, h))
+    return [(round(cx / frame_width, 4), round(w / frame_width, 4)) for cx, _, w, _ in kept]
+
+
 def main_face(faces, frame_width):
     """Самое крупное уверенное лицо: в кадре с несколькими людьми это обычно
     тот, кто говорит в камеру. Возвращает (центр x, ширина) в долях кадра."""
@@ -130,7 +143,10 @@ def read_ppm_frames(stream):
 
 def track(ffmpeg, video, crop_filter='', start=0.0, duration=0.0, progress=None, detector=None,
           stall_timeout=STALL_SECONDS):
-    """Список {"t", "x", "w"} на каждый проанализированный кадр; x=None — лица нет.
+    """Список {"t", "x", "w", "faces"} на каждый проанализированный кадр; x=None — лица нет.
+
+    x and w describe the largest face, faces lists every person found as
+    (x, w); face_crop.follow_subject decides which one the window follows.
 
     t отсчитывается от начала файла, x и w — доли ширины кадра после
     crop_filter (обрезки чёрных полос), то есть того же кадра, который потом
@@ -174,7 +190,8 @@ def track(ffmpeg, video, crop_filter='', start=0.0, duration=0.0, progress=None,
                 # середины между отсчётами, а не с их начала (проверено на 25 и 30 к/с).
                 samples.append({'t': round(start + (index + 0.5) / SAMPLE_FPS, 3),
                                 'x': None if found is None else round(found[0], 4),
-                                'w': None if found is None else round(found[1], 4)})
+                                'w': None if found is None else round(found[1], 4),
+                                'faces': distinct_faces(faces, frame.shape[1])})
                 if progress and duration > 0:
                     progress(min(99, int(index / SAMPLE_FPS / duration * 100)))
         finally:

@@ -211,3 +211,36 @@ def test_tracker_gives_up_when_ffmpeg_sends_nothing():
         assert time.monotonic() - started < 10
     finally:
         listener.close()
+
+
+def multi(frames, step=0.5):
+    """Samples in the tracker's format: frames is a list of [(x, w), ...]."""
+    return [{"t": round((i + 0.5) * step, 3), "faces": faces,
+             "x": max(faces, key=lambda f: f[1])[0] if faces else None,
+             "w": max(faces, key=lambda f: f[1])[1] if faces else None}
+            for i, faces in enumerate(frames)]
+
+
+def test_two_people_of_one_size_do_not_make_the_window_swing():
+    # The largest face flips between two people every other sample.
+    frames = [[(0.37, 0.090), (0.68, 0.085)] if i % 2 else [(0.37, 0.085), (0.68, 0.090)]
+              for i in range(120)]
+    xs = face_crop.follow_subject(multi(frames))
+    assert set(xs) == {0.68}  # the larger one in the first frame
+    track = face_crop.smooth_track(multi(frames))
+    assert len(track) == 2 and all(abs(x - 0.68) < 1e-6 for _, x in track)
+
+
+def test_clearly_larger_face_takes_over_only_after_a_while():
+    frames = [[(0.3, 0.08), (0.7, 0.08)]] * 10 + [[(0.3, 0.08), (0.7, 0.2)]] * 10
+    xs = face_crop.follow_subject(multi(frames))
+    assert xs[:11] == [0.3] * 11  # one larger sample is not enough
+    assert xs[-1] == 0.7
+
+
+def test_lost_face_is_held_then_replaced():
+    short_gap = [[(0.3, 0.08), (0.7, 0.08)]] * 6 + [[(0.7, 0.08)]] * 2 + [[(0.3, 0.08), (0.7, 0.08)]] * 6
+    assert set(x for x in face_crop.follow_subject(multi(short_gap)) if x is not None) == {0.3}
+    long_gap = [[(0.3, 0.08), (0.7, 0.08)]] * 6 + [[(0.7, 0.08)]] * 8
+    xs = face_crop.follow_subject(multi(long_gap))
+    assert xs[6:9] == [None] * 3 and xs[-1] == 0.7

@@ -32,6 +32,12 @@ RDP_EPSILON = 0.004
 # ограничена 32 767 символами на всю команду ffmpeg.
 MAX_KEYPOINTS = 300
 MAX_EPSILON = 0.03
+# Choosing whom to follow when several people are in the frame.
+MATCH_DISTANCE = 1.0  # the same person moves less than a face width per sample
+MIN_MATCH_WIDTH = 0.06
+SWITCH_RATIO = 1.5  # another face must be this much wider (about 2.25x the area)
+SWITCH_SECONDS = 1.0  # ... for this long
+LOST_SECONDS = 1.5  # the current face is gone this long: take the largest one
 
 Keypoint = Tuple[float, float]
 
@@ -68,17 +74,68 @@ def _rdp(points: List[Keypoint], epsilon: float) -> List[Keypoint]:
     return [points[i] for i in sorted(keep)]
 
 
+def _faces_of(sample: dict) -> List[Tuple[float, float]]:
+    faces = sample.get('faces')
+    if faces is None:
+        # Older tracks keep only the largest face of each frame.
+        return [] if sample.get('x') is None else [(float(sample['x']), float(sample.get('w') or 0.1))]
+    return [(float(x), float(w)) for x, w in faces]
+
+
+def follow_subject(samples: Sequence[dict]) -> List[Optional[float]]:
+    """Centre x of the one person the window follows, per sample (None = not seen).
+
+    Picking the largest face in every frame made the window swing between two
+    people of the same size several times a minute, cutting both in half. I
+    stay with the current person and switch only when another face is clearly
+    larger for a while, or when the current one has been gone long enough.
+    """
+    current: Optional[Tuple[float, float]] = None
+    lost_since = bigger_since = None
+    xs: List[Optional[float]] = []
+    for sample in samples:
+        t = float(sample['t'])
+        faces = _faces_of(sample)
+        largest = max(faces, key=lambda f: f[1]) if faces else None
+        if current is None:
+            current = largest
+            xs.append(current[0] if current else None)
+            continue
+        match = min(faces, key=lambda f: abs(f[0] - current[0])) if faces else None
+        if match is not None and abs(match[0] - current[0]) > max(current[1], MIN_MATCH_WIDTH) * MATCH_DISTANCE:
+            match = None
+        if match is None:
+            lost_since = t if lost_since is None else lost_since
+            bigger_since = None
+            if largest is not None and t - lost_since >= LOST_SECONDS:
+                current, lost_since = largest, None
+                xs.append(current[0])
+            else:
+                xs.append(None)
+            continue
+        lost_since = None
+        current = match
+        if largest is not match and largest[1] > match[1] * SWITCH_RATIO:
+            bigger_since = t if bigger_since is None else bigger_since
+            if t - bigger_since >= SWITCH_SECONDS:
+                current, bigger_since = largest, None
+        else:
+            bigger_since = None
+        xs.append(current[0])
+    return xs
+
+
 def smooth_track(samples: Sequence[dict]) -> Optional[List[Keypoint]]:
     """Опорные точки (t, x) или None, если лицо почти не находилось."""
     samples = [s for s in samples if s.get('t') is not None]
     if not samples:
         return None
-    found = [s['x'] for s in samples if s.get('x') is not None]
+    xs: List[Optional[float]] = follow_subject(samples)
+    found = [x for x in xs if x is not None]
     if len(found) < max(1, MIN_DETECTED_SHARE * len(samples)):
         return None
 
     times = [float(s['t']) for s in samples]
-    xs: List[Optional[float]] = [None if s.get('x') is None else float(s['x']) for s in samples]
     last = next(x for x in xs if x is not None)
     for index, x in enumerate(xs):
         if x is None:
