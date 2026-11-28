@@ -71,7 +71,7 @@ FILTER_GROUPS = (
 SUBTITLE_PRESETS = {
     "classic": {
         "font": "Arial",
-        "size": 36,
+        "size": 15,
         "color": "#FFFFFF",
         "outline_color": "#000000",
         "outline_width": 2,
@@ -81,7 +81,7 @@ SUBTITLE_PRESETS = {
     },
     "tiktok": {
         "font": "Arial Black",
-        "size": 42,
+        "size": 17,
         "color": "#FFFFFF",
         "outline_color": "#000000",
         "outline_width": 3,
@@ -91,7 +91,7 @@ SUBTITLE_PRESETS = {
     },
     "neon": {
         "font": "Impact",
-        "size": 40,
+        "size": 18,
         "color": "#00FF00",
         "outline_color": "#0000FF",
         "outline_width": 3,
@@ -101,7 +101,7 @@ SUBTITLE_PRESETS = {
     },
     "minimal": {
         "font": "Calibri",
-        "size": 32,
+        "size": 14,
         "color": "#F0F0F0",
         "outline_color": "#1A1A1A",
         "outline_width": 1,
@@ -111,7 +111,7 @@ SUBTITLE_PRESETS = {
     },
     "youtube": {
         "font": "Roboto",
-        "size": 38,
+        "size": 16,
         "color": "#FFFFFF",
         "outline_color": "#CC0000",
         "outline_width": 2,

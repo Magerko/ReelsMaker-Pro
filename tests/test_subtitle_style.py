@@ -54,7 +54,7 @@ def test_highlight_ass_one_event_per_word():
     assert events[0].startswith("Dialogue: 0,0:00:00.00,0:00:00.50,")
     assert "{\\1c&H0000FF&}two{\\r}" in events[1] and events[1].endswith("one {\\1c&H0000FF&}two{\\r}")
     assert events[2].endswith("{\\1c&H0000FF&}three{\\r}")
-    assert "Style: Default,Arial,36," in text
+    assert "Style: Default,Arial,15," in text
 
 
 def test_highlight_ass_escapes_braces():
@@ -118,3 +118,20 @@ def test_chinese_words_are_not_spaced_and_whisper_spacing_is_kept():
     latin = ss.build_highlight_ass([[(0.0, 0.5, " Hello"), (0.5, 1.0, " world")]], {})
     first = [line for line in latin.splitlines() if line.startswith("Dialogue:")][0]
     assert first.endswith(",,{\\1c&H00D4FF&}Hello{\\r} world")
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("style", [{}, {"bold": True}] + [{"preset": name} for name in
+                                                          ("classic", "tiktok", "neon", "minimal", "youtube")])
+def test_long_russian_word_fits_a_reels_frame(tmp_path, style):
+    from utils.constants import SUBTITLE_PRESETS
+    if "preset" in style:
+        style = SUBTITLE_PRESETS[style["preset"]]
+    (tmp_path / "s.srt").write_text("1\n00:00:00,000 --> 00:00:05,000\nфундаментальные\n", encoding="utf-8")
+    frame = subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi",
+                            "-i", "color=black:size=1080x1920:duration=1," + ss.subtitle_filter("s.srt", style),
+                            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                           capture_output=True, check=True, cwd=str(tmp_path)).stdout
+    lit = [x for x in range(1080) if any(frame[y * 1080 + x] > 128 for y in range(0, 1920, 2))]
+    assert lit, "no subtitle drawn"
+    assert lit[0] > 10 and lit[-1] < 1070, (lit[0], lit[-1])

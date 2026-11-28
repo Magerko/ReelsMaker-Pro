@@ -23,9 +23,13 @@ DEFAULT_FONT = "Arial"
 FONT_CHOICES = ["Arial", "Arial Black", "Impact", "Calibri", "Roboto", "Times New Roman", "Verdana",
                 CJK_FONT, "SimHei"]
 
+# On a 1080x1920 frame one unit of the 384x288 scene is 6.7 px, so the old 36
+# was 240 px and cut "фундаментальные" on both sides. I measured 15 (about
+# 100 px): a 15-letter word fits between the margins even in bold, and
+# a 21-letter one ("достопримечательности") still fits the frame.
 DEFAULT_STYLE = {
     "font": DEFAULT_FONT,
-    "size": 36,
+    "size": 15,
     "color": "#FFFFFF",
     "outline_color": "#000000",
     "outline_width": 2,
