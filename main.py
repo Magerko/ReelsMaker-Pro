@@ -51,7 +51,7 @@ def setup_language(app):
     set_language(saved or language_from_locale(QLocale.system().name()))
     logging.info("Interface language: %s", current_language())
 
-    # Стандартные кнопки Qt (Yes/No, Cancel, Show Details) переводит сам Qt.
+    # Стандартные кнопки Qt (Yes/No, Cancel) переводит сам Qt.
     # Для упрощённого китайского в поставке PyQt5 файла нет — остаётся английский.
     translator = QTranslator(app)
     qt_locale = {'ru': 'ru', 'uk': 'uk'}.get(current_language())

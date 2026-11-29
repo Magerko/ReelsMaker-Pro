@@ -133,7 +133,7 @@ QPushButton#settings_btn:hover {
     background-color: #e6e9ed;
 }
 
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit {
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
     background-color: #fafbfc;
     color: #1b1d21;
     border: 1px solid #d5d9e0;
@@ -149,7 +149,7 @@ QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {
     border-color: #b6bcc6;
 }
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus,
-QComboBox:focus, QPlainTextEdit:focus {
+QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus {
     border-color: #0f8378;
 }
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
@@ -374,6 +374,11 @@ QMessageBox {
 QMessageBox QLabel {
     color: #1b1d21;
     background: transparent;
+}
+/* Подробности отчёта: Qt берёт ширину окна по короткому тексту, и строки
+   лога ffmpeg разбивались на обрывки. */
+QMessageBox QTextEdit {
+    min-width: 420px;
 }
 QToolTip {
     background-color: #ffffff;

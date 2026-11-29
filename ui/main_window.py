@@ -33,6 +33,7 @@ from utils import links
 from utils.i18n import LANGUAGES, current_language, tr
 from utils.settings_store import load_settings, save_settings
 from utils.subtitle_style import first_subtitle_text, normalize_style
+from ui.qt_texts import install_qt_texts
 from ui.subtitle_preview_dialog import SubtitlePreviewDialog
 
 
@@ -1324,6 +1325,7 @@ class VideoUnicApp(QMainWindow):
         }
         # Сохранённое поверх умолчаний: раньше настройки жили до закрытия окна.
         self.settings.update(load_settings())
+        install_qt_texts(QApplication.instance())
         self.init_ui()
 
     def init_ui(self):
