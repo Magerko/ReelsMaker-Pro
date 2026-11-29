@@ -17,6 +17,8 @@ TEMP_PREFIX = "reelsmaker_"
 TEMP_NAME_RE = re.compile(r"(?:reelsmaker_(?:subs_|style_)?|reels_maker_)[a-z0-9_]{8}")
 TEMP_MARKER = ".reelsmaker-temp"
 STALE_SECONDS = 24 * 3600
+# Unfinished renders, see partial_path_for; the short form is from older builds.
+PARTIAL_RE = re.compile(r".*_(?:processed|reels)(?:_output)?(?:_\d+)?(?:\.[0-9a-f]{8})?\.part\.mp4", re.IGNORECASE)
 
 
 def make_temp_dir(prefix: str = TEMP_PREFIX) -> str:
@@ -108,6 +110,10 @@ def is_gif_file(path: str) -> bool:
     return ext in GIF_EXTENSIONS
 
 
+def is_partial_file(path: str) -> bool:
+    return PARTIAL_RE.fullmatch(os.path.basename(path)) is not None
+
+
 def find_videos_in_folder(folder: str, include_gifs: bool = False) -> List[str]:
     found = []
     if include_gifs:
@@ -124,7 +130,7 @@ def find_videos_in_folder(folder: str, include_gifs: bool = False) -> List[str]:
             for name in files:
                 fp = os.path.join(root, name)
                 ext = os.path.splitext(name)[1].lower()
-                if ext in valid_extensions:
+                if ext in valid_extensions and not is_partial_file(name):
                     try:
                         if os.access(fp, os.R_OK):
                             found.append(fp)

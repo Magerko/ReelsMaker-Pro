@@ -7,7 +7,7 @@ import pytest
 
 from test_worker import english, make_worker, qapp  # noqa: F401  fixtures
 from utils.cancel import CancelToken
-from utils.constants import ORIGINAL_FORMAT
+from utils.constants import ORIGINAL_FORMAT, REELS_FORMAT_NAME
 from workers import worker as worker_module
 
 pytestmark = pytest.mark.usefixtures("english", "qapp")
@@ -199,3 +199,17 @@ def test_rename_never_overwrites(tmp_path, monkeypatch, platform):
             rename_new(source, source + "2")
     assert read(taken) == taken.encode() and read(free) == source.encode()
     assert sorted(os.listdir(tmp_path)) == ["free", "taken"]
+
+
+@pytest.mark.parametrize("output_format", [ORIGINAL_FORMAT, REELS_FORMAT_NAME])
+def test_folder_scan_skips_unfinished_renders(tmp_path, output_format):
+    from utils.file_utils import find_videos_in_folder
+    plan = worker_module.plan_output_paths(["a.mp4", "b/a.mov", "c\u0436.avi"], str(tmp_path), output_format)
+    plan.append(worker_module.output_path_for(plan[0], str(tmp_path), output_format))
+    leftovers = [worker_module.partial_path_for(path) for path in plan]
+    leftovers.append(str(tmp_path / "clip_processed.part.mp4"))
+    own = [str(tmp_path / name) for name in ("holiday.part.mp4", "film.0123abcd.part.mp4", "a_reels.mp4")]
+    for path in leftovers + own:
+        with open(path, "wb"):
+            pass
+    assert sorted(find_videos_in_folder(str(tmp_path))) == sorted(own)
