@@ -46,6 +46,25 @@ FFMPEG_PATH_EFFECTIVE = find_executable(FFMPEG_PATH_BASE, "ffmpeg")
 FFPROBE_PATH_EFFECTIVE = find_executable(FFPROBE_PATH_BASE, "ffprobe")
 
 
+def use_ffmpeg(path: Optional[str]):
+    """Берёт ffmpeg (и ffprobe рядом с ним) из настроек; иначе — свой или из PATH."""
+    global FFMPEG_PATH_EFFECTIVE, FFPROBE_PATH_EFFECTIVE
+    FFMPEG_PATH_EFFECTIVE = find_executable(FFMPEG_PATH_BASE, "ffmpeg")
+    FFPROBE_PATH_EFFECTIVE = find_executable(FFPROBE_PATH_BASE, "ffprobe")
+    path = os.path.abspath(path.strip().strip('"')) if path and path.strip() else ""
+    if not path:
+        return
+    folder, name = os.path.split(path)
+    if not os.path.isfile(path) or not name.lower().startswith("ffmpeg"):
+        logger.warning("Ignoring ffmpeg path from the settings: %s", path)
+        return
+    FFMPEG_PATH_EFFECTIVE = path
+    probe = os.path.join(folder, "ffprobe" + os.path.splitext(name)[1])
+    if os.path.isfile(probe):
+        FFPROBE_PATH_EFFECTIVE = probe
+    logger.info("Using ffmpeg from the settings: %s", path)
+
+
 # Containers I accept as a source video or a filler clip, by ffprobe's name.
 # All of them hold their own data; playlists (concat, hls, dash) are left out.
 SUPPORTED_FORMATS = frozenset((

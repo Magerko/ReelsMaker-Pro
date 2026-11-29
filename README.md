@@ -12,7 +12,7 @@ Batch-convert videos for Reels, TikTok and Shorts: vertical 9:16 frame, filters,
 - **Reels/TikTok format 1080x1920** — black bars, a blurred copy of the video as background, or a split screen with a looping filler clip.
 - **Follow the face** (optional) — instead of fitting the whole frame, a 9:16 window moves after the speaker's face; without a face it stays in the center.
 - **Black bar cropping** — letterbox borders of the source are detected and removed automatically.
-- **27 filters** — color grading, VHS, vignette, noise, lens distortion and more, or a random filter for every file.
+- **28 filters** — color grading, VHS, vignette, noise, lens distortion and more, or a random filter for every file.
 - **Subtitles** — from an SRT file or recognised offline by Whisper (faster-whisper). The style editor shows a live preview: font, size, colors, outline, shadow, position and presets. Optional highlight of the word being spoken. Recognition languages: auto, English, Russian, Ukrainian, Chinese, German, French, Spanish, Italian.
 - **Speech recognition on the graphics card** — uses an NVIDIA card when it works and falls back to the processor otherwise.
 - **Overlays** — PNG, JPG or GIF on top of the video: watermark, logo, frame.

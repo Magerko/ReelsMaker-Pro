@@ -41,3 +41,38 @@ def test_details_text_contrasts_with_its_background(window, theme):
     edit.ensurePolished()
     text, base = edit.palette().text().color(), edit.palette().base().color()
     assert abs(text.lightness() - base.lightness()) > 120
+
+
+@pytest.mark.parametrize("theme,colour", [("Dark", "#4ecdc4"), ("Light", "#0d7c72")])
+def test_footer_links_follow_the_theme_and_wrap(window, theme, colour):
+    window.apply_stylesheet(theme)
+    label = window.processing_widget.watermark_label
+    assert label.text().count(f'<a style="color:{colour}"') == label.text().count("<a ") == 3
+    assert label.wordWrap()
+
+
+def test_settings_dialog_keeps_room_for_the_ffmpeg_group(window):
+    from PyQt5.QtWidgets import QApplication
+    from ui.main_window import SettingsDialog
+    dialog = SettingsDialog(window, window.settings)
+    dialog.show()
+    dialog.resize(100, 100)
+    QApplication.processEvents()
+    edit = dialog.ffmpeg_path_edit
+    group = edit.parentWidget()
+    assert edit.height() >= 30
+    assert group.rect().contains(edit.geometry())
+    dialog.close()
+
+
+def test_no_message_box_after_stop_and_quit(window, monkeypatch):
+    from ui import main_window
+    from workers.report import BatchReport
+    shown = []
+    monkeypatch.setattr(main_window.QMessageBox, "exec_", lambda box: shown.append(box.text()))
+    report = BatchReport(total=2, succeeded=["a.mp4"], cancelled=True)
+    window.processing_widget.on_batch_finished(report)
+    assert len(shown) == 1
+    window._close_requested = True
+    window.processing_widget.on_batch_finished(report)
+    assert len(shown) == 1

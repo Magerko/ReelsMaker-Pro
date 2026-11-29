@@ -88,3 +88,46 @@ def test_probes_do_not_wait_forever(monkeypatch):
     with pytest.raises(ffmpeg_utils.FFmpegError):
         check_input_format("a.mp4")
     assert timeouts == [30] * 4
+
+
+@pytest.fixture
+def default_ffmpeg():
+    yield ffmpeg_utils.FFMPEG_PATH_EFFECTIVE, ffmpeg_utils.FFPROBE_PATH_EFFECTIVE
+    ffmpeg_utils.use_ffmpeg(None)
+
+
+def test_ffmpeg_path_from_settings(tmp_path, default_ffmpeg):
+    own = tmp_path / "ffmpeg.exe"
+    own.write_bytes(b"")
+    (tmp_path / "ffprobe.exe").write_bytes(b"")
+    ffmpeg_utils.use_ffmpeg(f'"{own}"')
+    assert ffmpeg_utils.FFMPEG_PATH_EFFECTIVE == str(own)
+    assert ffmpeg_utils.FFPROBE_PATH_EFFECTIVE == str(tmp_path / "ffprobe.exe")
+    ffmpeg_utils.use_ffmpeg("")
+    assert (ffmpeg_utils.FFMPEG_PATH_EFFECTIVE, ffmpeg_utils.FFPROBE_PATH_EFFECTIVE) == default_ffmpeg
+
+
+@pytest.mark.parametrize("name,exists", [("ffmpeg.exe", False), ("notepad.exe", True)])
+def test_wrong_ffmpeg_path_is_ignored(tmp_path, default_ffmpeg, name, exists):
+    path = tmp_path / name
+    if exists:
+        path.write_bytes(b"")
+    ffmpeg_utils.use_ffmpeg(str(path))
+    assert (ffmpeg_utils.FFMPEG_PATH_EFFECTIVE, ffmpeg_utils.FFPROBE_PATH_EFFECTIVE) == default_ffmpeg
+
+
+@needs_ffmpeg
+def test_ffmpeg_from_settings_is_the_one_that_runs(tmp_path, default_ffmpeg, monkeypatch):
+    own = tmp_path / "ffmpeg.exe"
+    own.write_bytes(b"")
+    ffmpeg_utils.use_ffmpeg(str(own))
+    launched = []
+
+    def popen(cmd, **_):
+        launched.append(cmd[0])
+        raise FileNotFoundError
+
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "Popen", popen)
+    with pytest.raises(FileNotFoundError):
+        ffmpeg_utils.run_ffmpeg(["-version"])
+    assert launched == [str(own)]

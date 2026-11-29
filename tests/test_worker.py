@@ -179,3 +179,21 @@ def test_output_plan_is_case_insensitive_and_skips_existing(tmp_path):
     names = [os.path.basename(p) for p in plan]
     assert names[0] == "a_reels_2.mp4" and names[3] == "b_reels.mp4"
     assert len({n.lower() for n in names}) == 4
+
+
+@needs_ffmpeg
+def test_random_filler_from_the_library(qapp, tmp_path, monkeypatch):
+    # Issue #2: RANDOM_FILLER and pick_random_filler were not imported, so
+    # every file failed, with or without a filler.
+    from utils.constants import RANDOM_FILLER
+    from utils import ffmpeg_utils
+    filler = make_clip(tmp_path / "filler.mp4", seconds=1, size="320x240")
+    monkeypatch.setattr(ffmpeg_utils, "list_filler_presets", lambda: [filler])
+    source = make_clip(tmp_path / "in.mp4", seconds=1, size="320x240")
+    for choice in (RANDOM_FILLER, None):
+        reports = []
+        worker = make_worker([source], tmp_path / "out", filler_path=choice)
+        worker.batch_finished.connect(reports.append)
+        worker.run()
+        assert reports[0].ok, reports[0].details()
+        assert probe(reports[0].succeeded[0])[:2] == (1080, 1920)

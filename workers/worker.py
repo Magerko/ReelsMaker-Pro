@@ -9,12 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict
 
+from utils import ffmpeg_utils
 from utils.cancel import CancelToken, Cancelled
 from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT, REELS_FORMAT_NAME
 from utils.face_crop import detect_face_track
 from utils.ffmpeg_utils import (
-    FFMPEG_PATH_EFFECTIVE, check_input_format, detect_crop_dimensions, get_video_duration, has_audio_stream,
-    pick_random_filler, process_single,
+    check_input_format, detect_crop_dimensions, get_video_duration, has_audio_stream, pick_random_filler,
+    process_single,
 )
 from utils.i18n import tr
 from utils.subtitle_style import write_highlight_ass
@@ -209,7 +210,7 @@ class Worker(QThread):
         on_progress(0)
         try:
             prepared.face_keypoints = detect_face_track(
-                self.files[index], FFMPEG_PATH_EFFECTIVE, self._temp_dir,
+                self.files[index], ffmpeg_utils.FFMPEG_PATH_EFFECTIVE, self._temp_dir,
                 crop_filter=prepared.crop_filter, duration=get_video_duration(self.files[index]),
                 progress_callback=on_progress, cancel_token=self._cancel)
         except Cancelled:

@@ -107,7 +107,7 @@
   "main.choose_videos": "Выберите видео или GIF",
   "main.clear": "Очистить",
   "main.drop_hint": "Перетащите файлы или папки сюда",
-  "main.footer": "Больше программ в Telegram-канале: <a href=\"{telegram}\">@magerdev1</a> · <a href=\"{donate}\">поддержать</a> · <a href=\"{donate_uah}\">в гривнах</a>",
+  "main.footer": "Больше программ в Telegram-канале: <a href=\"{telegram}\">@magerdev1</a> · <a href=\"{donate}\">поддержать</a> · <a href=\"{donate_uah}\">в гривнах</a>",
   "main.no_files": "Добавьте хотя бы один видео или GIF файл.",
   "main.no_files_title": "Нет файлов",
   "main.process": "Обработать",

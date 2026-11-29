@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QListWidget, QAbstractItemView, QFileDialog, QSpinBox,
     QLineEdit, QMessageBox, QProgressBar, QComboBox,
     QGroupBox, QRadioButton, QButtonGroup, QCheckBox, QSplitter, QListWidgetItem,
-    QTabWidget, QMenu, QFrame, QScrollArea, QSlider, QApplication, QDialog
+    QTabWidget, QMenu, QFrame, QScrollArea, QSlider, QApplication, QDialog, QLayout
 )
 import qtawesome as qta
 
@@ -27,7 +27,7 @@ from utils.constants import (
 )
 from utils.ffmpeg_utils import (generate_preview, detect_crop_dimensions,
                                 list_filler_presets, detect_available_codecs,
-                                user_presets_dir)
+                                use_ffmpeg, user_presets_dir)
 from utils.path_utils import resource_path
 from utils import links
 from utils.i18n import LANGUAGES, current_language, tr
@@ -134,13 +134,12 @@ class SettingsDialog(QDialog):
 
     def init_ui(self):
         self.setWindowTitle(tr("settings.title"))
-        # Жёсткий размер сплющивал поле пути: текст в нём обрезался сверху и
-        # снизу. Даём окну расти под содержимое.
-        self.setMinimumSize(520, 320)
-        self.resize(520, 320)
         self.setObjectName("settings_dialog")
 
         layout = QVBoxLayout(self)
+        # The layout itself keeps the window from getting smaller than what is
+        # in it: a fixed 520x320 left no room for the FFmpeg group.
+        layout.setSizeConstraint(QLayout.SetMinimumSize)
         layout.setSpacing(20)
         layout.setContentsMargins(24, 24, 24, 24)
 
@@ -148,6 +147,7 @@ class SettingsDialog(QDialog):
         ffmpeg_group = QGroupBox("FFmpeg")
         ffmpeg_layout = QHBoxLayout(ffmpeg_group)
         self.ffmpeg_path_edit = QLineEdit()
+        self.ffmpeg_path_edit.setMinimumWidth(330)
         self.ffmpeg_path_edit.setPlaceholderText(tr("settings.ffmpeg_placeholder"))
         self.ffmpeg_path_edit.setText(self.current_settings.get('ffmpeg_path', ''))
         browse_btn = QPushButton(tr("common.browse"))
@@ -810,9 +810,8 @@ class ProcessingWidgetContent(QWidget):
         progress_layout.addWidget(self.progress_bar, 1)
 
         self.watermark_label = QLabel()
-        self.watermark_label.setText(
-            tr("main.footer", telegram=links.TELEGRAM, donate=links.DONATE, donate_uah=links.DONATE_UAH))
         self.watermark_label.setTextFormat(Qt.RichText)
+        self.watermark_label.setWordWrap(True)
         self.watermark_label.setOpenExternalLinks(True)
         self.watermark_label.setAlignment(Qt.AlignCenter)
 
@@ -848,6 +847,13 @@ class ProcessingWidgetContent(QWidget):
         self.on_zoom_mode_changed()
         self.on_speed_mode_changed()
         self.video_list_widget.files_dropped.connect(self.refresh_video_list_display)
+
+    def update_footer(self, dark):
+        # Qt colours links with the palette it had when the text was set, and
+        # stylesheets do not reach them; dark blue on our dark theme is unreadable.
+        text = tr("main.footer", telegram=links.TELEGRAM, donate=links.DONATE, donate_uah=links.DONATE_UAH)
+        color = '#4ecdc4' if dark else '#0d7c72'
+        self.watermark_label.setText(text.replace('<a ', f'<a style="color:{color}" '))
 
     def preview_settings(self):
         """Настройки кадра для предпросмотра — без входного и выходного файла."""
@@ -1259,6 +1265,10 @@ class ProcessingWidgetContent(QWidget):
         self.progress_bar.setValue(100 if report.ok else self.progress_bar.value())
         self.status_label.setText(report.summary())
         self.last_report = report
+        if self.parent_window.is_closing:
+            # The user has already chosen "stop and quit": a box here would
+            # keep the window open until someone presses OK.
+            return
         if report.ok and not report.notes:
             QMessageBox.information(self, tr("report.title_done"), report.summary())
             return
@@ -1325,6 +1335,7 @@ class VideoUnicApp(QMainWindow):
         }
         # Сохранённое поверх умолчаний: раньше настройки жили до закрытия окна.
         self.settings.update(load_settings())
+        use_ffmpeg(self.settings['ffmpeg_path'])
         install_qt_texts(QApplication.instance())
         self.init_ui()
 
@@ -1392,6 +1403,7 @@ class VideoUnicApp(QMainWindow):
             old_language = self.settings.get('language')
             self.settings = new_settings
             self.save_settings()
+            use_ffmpeg(new_settings['ffmpeg_path'])
             if new_settings['theme'] != old_theme:
                 self.apply_stylesheet(new_settings['theme'])
             if new_settings.get('language') != old_language:
@@ -1399,13 +1411,19 @@ class VideoUnicApp(QMainWindow):
                 # ходу значит потерять список файлов и выбранные настройки.
                 QMessageBox.information(self, tr("settings.title"), tr("settings.language_restart"))
 
+    @property
+    def is_closing(self):
+        return self._close_requested
+
     def save_settings(self):
         save_settings(self.settings)
 
     def apply_stylesheet(self, mode):
         QApplication.setStyle('Fusion')
 
-        style_filename = "styles_dark.qss" if mode.lower() == "dark" else "styles_light.qss"
+        dark = mode.lower() == "dark"
+        self.processing_widget.update_footer(dark)
+        style_filename = "styles_dark.qss" if dark else "styles_light.qss"
         path = resource_path(os.path.join('resources', style_filename))
 
         try:

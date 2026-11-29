@@ -11,7 +11,7 @@ sys.path.insert(0, project_root)
 
 from ui.main_window import VideoUnicApp
 from utils.constants import APP_NAME, APP_VERSION
-from utils.ffmpeg_utils import FFMPEG_PATH_EFFECTIVE
+from utils import ffmpeg_utils
 from utils.i18n import current_language, language_from_locale, set_language
 from utils.path_utils import resource_path, user_data_dir
 from utils.settings_store import load_settings
@@ -75,10 +75,9 @@ def main():
 
     set_app_user_model_id(f'Magerko.{APP_NAME}.{APP_VERSION}')
 
-    if not FFMPEG_PATH_EFFECTIVE:
-        logging.error("ffmpeg not found next to the application or on PATH.")
-
     w = VideoUnicApp()
+    if not ffmpeg_utils.FFMPEG_PATH_EFFECTIVE:
+        logging.error("ffmpeg not found next to the application or on PATH.")
     w.show()
     # По этой строке сборка релиза проверяет, что собранное окно открывается.
     logging.info("Main window shown.")
