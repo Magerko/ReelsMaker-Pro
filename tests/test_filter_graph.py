@@ -171,13 +171,14 @@ def test_gif_without_music_is_not_looped_forever():
     assert "anullsrc" not in " ".join(cmd)
 
 
-def test_gif_with_music_loops_until_music_ends(tmp_path):
+def test_gif_with_music_is_not_looped_under_the_music(tmp_path):
     music = tmp_path / "m.mp3"
     music.write_bytes(b"x")
     cmd = build_render_command("in.gif", "out.mp4", [], 1.0, 1.0, None, "", ORIGINAL, False,
-                               overlay_audio_path=str(music))
-    assert cmd[cmd.index("-stream_loop") + 1] == "-1"
+                               overlay_audio_path=str(music), source_duration=3.0)
+    assert "-stream_loop" not in cmd
     assert "-shortest" in cmd
+    assert cmd[cmd.index("-t") + 1] == "3.000"
 
 
 @needs_ffmpeg
@@ -254,3 +255,64 @@ def test_gif_banner_does_not_make_the_render_endless(tmp_path):
                                has_audio=False, codec="libx264")
     subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True, timeout=30)
     assert probe(out)[2] == pytest.approx(1.5, abs=0.15)
+
+
+def test_music_pads_audio_and_fixes_the_length(tmp_path):
+    music = tmp_path / "m.mp3"
+    music.write_bytes(b"x")
+    cmd = build_render_command("in.mp4", "out.mp4", [], 1.0, 2.0, None, "", ORIGINAL, False,
+                               overlay_audio_path=str(music), source_duration=20.0)
+    assert "apad[aout]" in graph_of(cmd)
+    assert cmd[cmd.index("-t") + 1] == "10.000"
+    assert "-shortest" in cmd
+
+
+def test_without_music_audio_is_not_padded():
+    cmd = build_render_command("in.mp4", "out.mp4", [], 1.0, 1.0, None, "", ORIGINAL, False,
+                               source_duration=20.0)
+    assert "apad" not in graph_of(cmd)
+    assert "-t" not in cmd
+
+
+MUSIC_CASES = {
+    # name: (main has sound, mute, split screen, gif banner, gif main)
+    "sound": (True, False, False, False, False),
+    "sound_split": (True, False, True, False, False),
+    "silent": (False, False, False, False, False),
+    "silent_split": (False, False, True, False, False),
+    "mute": (True, True, False, False, False),
+    "mute_split": (True, True, True, False, False),
+    "banner": (True, False, False, True, False),
+    "silent_banner_split": (False, False, True, True, False),
+    "gif_main": (False, False, False, False, True),
+}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("music_seconds", [1.0, 6.0], ids=["shorter_music", "longer_music"])
+@pytest.mark.parametrize("case", list(MUSIC_CASES))
+def test_clip_with_music_is_as_long_as_the_main_video(tmp_path, case, music_seconds):
+    from conftest import make_clip
+    has_sound, mute, split, banner_gif, gif_main = MUSIC_CASES[case]
+    if gif_main:
+        source = str(tmp_path / "main.gif")
+        subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                        "-i", "testsrc=size=160x120:rate=10:duration=2.5", source], check=True)
+    else:
+        source = make_clip(tmp_path / "main.mp4", seconds=3, size="320x240", audio=has_sound)
+    duration = probe(source)[2]
+    music = str(tmp_path / "music.m4a")
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                    "-i", f"sine=frequency=880:duration={music_seconds}", music], check=True)
+    filler = make_clip(tmp_path / "filler.mp4", seconds=0.5, size="320x240") if split else None
+    banner = None
+    if banner_gif:
+        banner = str(tmp_path / "banner.gif")
+        subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                        "-i", "testsrc=size=40x40:rate=10:duration=0.5", banner], check=True)
+    out = tmp_path / "out.mp4"
+    cmd = build_render_command(source, str(out), [], 1.0, 1.0, banner, "top_left", REELS_FORMAT_NAME, False,
+                               mute_audio=mute, overlay_audio_path=music, filler_path=filler,
+                               source_duration=duration, has_audio=has_sound, codec="libx264")
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True, timeout=60)
+    assert probe(out)[2] == pytest.approx(duration, abs=0.2)

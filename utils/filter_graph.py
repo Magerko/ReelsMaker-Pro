@@ -232,6 +232,7 @@ def build_audio_graph(
         overlay_volume: float,
         speed_factor: float,
         pitch: float = 1.0,
+        pad_to_video: bool = False,
 ) -> Tuple[List[str], Optional[str]]:
     """Звуковая часть графа и имя выходного узла (или None, если звука нет)."""
     parts = []
@@ -263,7 +264,12 @@ def build_audio_graph(
         parts.append(f"{node}rubberband=pitch={pitch}[apitch]")
         node = "[apitch]"
 
-    parts.append(f"{node}anull[aout]")
+    if pad_to_video:
+        # Music shorter than the clip: silence (or the original sound) goes on
+        # to the end of the picture instead of cutting the video at the music.
+        parts.append(f"{node}apad[aout]")
+    else:
+        parts.append(f"{node}anull[aout]")
     return parts, "[aout]"
 
 
@@ -317,10 +323,6 @@ def build_render_command(
     input_count = 0
 
     if is_gif_input:
-        # GIF крутим по кругу только под наложенную музыку: без неё у
-        # бесконечного потока нет длины, и рендер не закончился бы.
-        if has_overlay_audio:
-            cmd.extend(["-stream_loop", "-1"])
         cmd.extend([*PROTOCOL_ARGS, "-i", in_path])
         main_audio_label = None
     else:
@@ -381,7 +383,8 @@ def build_render_command(
     audio_parts, audio_out = build_audio_graph(
         main_audio_label, overlay_audio_label, mute_audio,
         original_volume, overlay_volume, speed_factor,
-        pitch=unique['pitch'] if unique else 1.0)
+        pitch=unique['pitch'] if unique else 1.0,
+        pad_to_video=has_overlay_audio)
     parts.extend(audio_parts)
 
     cmd.extend(["-filter_complex", ";".join(filter(None, parts))])
@@ -403,19 +406,20 @@ def build_render_command(
             trimmed = source_duration - unique['head'] - unique['tail']
             if trimmed > 1.0:
                 keep = trimmed
-    looped_main = is_gif_input and has_overlay_audio
-    if keep is None and graph.uses_split_screen and source_duration > 0 and not looped_main:
+    if keep is None and (graph.uses_split_screen or has_overlay_audio) and source_duration > 0:
         # Without an audio stream (-an: silent source, GIF, mute) -shortest cuts
         # nothing and the looped filler never ends, so I set the length myself.
-        keep = source_duration - (unique['head'] if unique else 0.0)
+        # With music the audio is padded and may be longer than the video, so
+        # the main video's length has to be explicit there too.
+        head = unique['head'] if unique and not is_gif_input else 0.0
+        keep = source_duration - head
     if keep is not None and keep > 0:
         cmd.extend(["-t", f"{keep / speed_factor:.3f}"])
     if strip_metadata:
         cmd.extend(["-map_metadata", "-1", "-map_chapters", "-1"])
     # Залипалка подаётся с -stream_loop -1, поэтому без -shortest рендер не
     # закончится никогда: длину должно задавать основное видео.
-    if graph.uses_split_screen or is_gif_input == has_overlay_audio:
-        cmd.append("-shortest")
+    cmd.append("-shortest")
     return ["-y"] + cmd + [out_path]
 
 
