@@ -1,10 +1,12 @@
 import os
+import subprocess
 import sys
 import types
 import wave
 
 import pytest
 
+from conftest import FFMPEG, needs_ffmpeg
 from utils import transcribe_cli
 
 
@@ -76,3 +78,14 @@ def test_real_tiny_model(tmp_path):
     code = transcribe_cli.main(["--transcribe-worker", "--audio", str(path), "--srt", str(tmp_path / "s.srt"),
                                 "--model", "tiny", "--language", "en"])
     assert code == 0
+
+
+@needs_ffmpeg
+def test_pyav_still_decodes_for_faster_whisper(tmp_path):
+    # The fallback for audio I cannot read as plain WAV; PyAV 19 broke it.
+    path = str(tmp_path / "tone.m4a")
+    subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=duration=1", path], check=True)
+    # In its own process: ctranslate2 and Qt do not share one well.
+    code = "import sys; from faster_whisper.audio import decode_audio; print(len(decode_audio(sys.argv[1])))"
+    out = subprocess.run([sys.executable, "-c", code, path], capture_output=True, text=True, check=True).stdout
+    assert 15000 < int(out) < 18000

@@ -5,3 +5,6 @@ qtawesome==1.4.2
 # ctranslate2 (~115 МБ) вместо torch, который тянул за собой больше гигабайта
 # и раздувал собранное приложение до неприемлемого размера.
 faster-whisper==1.2.1
+
+# faster-whisper 1.2.1 calls av.open(metadata_errors=...), which PyAV 19 dropped.
+av>=11,<19
