@@ -31,6 +31,10 @@ class CancelToken:
         for process in processes:
             _kill(process)
 
+    def wait(self, seconds: float) -> bool:
+        """Спит до seconds секунд; True — если за это время отменили."""
+        return self._event.wait(seconds)
+
     def raise_if_cancelled(self):
         if self._event.is_set():
             raise Cancelled()

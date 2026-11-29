@@ -204,9 +204,11 @@ def run_ffmpeg(cmd: List[str], input_file_for_log: str = "input", duration: floa
         process.stdout.close()
         return_code = process.wait()
 
-    if cancel_token and cancel_token.cancelled:
-        raise Cancelled()
     if return_code != 0:
+        # With code 0 the file is complete even if Stop came at the last
+        # moment, and I must not report it as an interrupted one.
+        if cancel_token and cancel_token.cancelled:
+            raise Cancelled()
         raise FFmpegError(return_code, input_name, list(tail))
     logging.info("FFmpeg successfully processed '%s'", input_name)
 

@@ -145,6 +145,7 @@
   "report.cancelled": "Stopped by user.",
   "report.fatal": "Processing could not start: {error}",
   "report.hide_details": "Hide details",
+  "report.kept_name": "The video is ready, but another program holds the file and it could not be renamed. It is saved as {path}",
   "report.no_audio_subtitles": "No sound, subtitles skipped.",
   "report.notes": "Notes: {count}.",
   "report.see_details": "Details for each file are below.",

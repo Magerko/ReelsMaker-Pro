@@ -24,6 +24,9 @@ from workers.report import BatchProgress, BatchReport, FileFailure, describe_err
 
 logger = logging.getLogger(__name__)
 
+# A player, an antivirus or a cloud client may hold a fresh file for a moment.
+RENAME_DELAYS = (0.2, 0.3, 0.5, 1.0, 1.5, 1.5)
+
 
 def output_path_for(in_path: str, out_dir: str, output_format: str) -> str:
     name_part, _ = os.path.splitext(os.path.basename(in_path))
@@ -398,9 +401,13 @@ class Worker(QThread):
                     prepared = futures.pop(index).result()
                     rendering = True
                     self._render(index, prepared, part_path)
-                    os.replace(part_path, out_path)
-                    report.succeeded.append(out_path)
-                    self.output_paths.append(out_path)
+                    rendering = False
+                    result_path = self._publish(part_path, out_path)
+                    report.succeeded.append(result_path)
+                    self.output_paths.append(result_path)
+                    if result_path == part_path:
+                        report.notes.append(FileFailure(
+                            path, tr("report.kept_name", path=os.path.normpath(part_path))))
                     if prepared.note:
                         report.notes.append(FileFailure(path, prepared.note))
                 except Cancelled:
@@ -426,6 +433,26 @@ class Worker(QThread):
             for future in futures.values():
                 future.cancel()
             executor.shutdown(wait=True)
+
+    def _publish(self, part_path: str, out_path: str) -> str:
+        """Даёт готовому ролику итоговое имя; возвращает имя, которое получилось.
+
+        The render is done and may have taken an hour, so from here on nothing
+        deletes the file: if the rename never works, it stays as .part.
+        """
+        delays = iter(RENAME_DELAYS)
+        while True:
+            try:
+                os.replace(part_path, out_path)
+                return out_path
+            except OSError as error:
+                delay = next(delays, None)
+                if delay is not None and not self._cancel.wait(delay):
+                    continue
+                if not os.path.exists(part_path):
+                    raise
+                logger.warning("Cannot rename the finished %s: %s", part_path, error)
+                return part_path
 
     @staticmethod
     def _remove_partial(out_path: str):
