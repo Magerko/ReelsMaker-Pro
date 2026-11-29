@@ -28,6 +28,7 @@
   "error.out_dir": "无法创建输出文件夹 {path}：{error}",
   "error.srt_missing": "找不到字幕文件：{path}",
   "error.transcribe": "语音识别失败。首次使用时需要从网络下载模型。错误：{error}",
+  "error.unsupported_extra": "横幅或音乐文件 {name} 无法使用，请选择普通的图片、GIF、视频或音频文件（{reason}）。",
   "error.unsupported_format": "此文件不是程序可以打开的视频（格式：{format}）。",
   "filter.audio_files": "音频文件 (*.mp3 *.wav *.m4a *.aac)",
   "filter.blur_light": "模糊（轻）",

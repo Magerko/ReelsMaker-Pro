@@ -28,6 +28,7 @@
   "error.out_dir": "Cannot create the output folder {path}: {error}",
   "error.srt_missing": "Subtitle file not found: {path}",
   "error.transcribe": "Speech recognition failed. On first use the model is downloaded from the internet. Error: {error}",
+  "error.unsupported_extra": "The banner or music file {name} cannot be used, choose an ordinary picture, GIF, video or audio file ({reason}).",
   "error.unsupported_format": "This is not a video file the program can open (format: {format}).",
   "filter.audio_files": "Audio files (*.mp3 *.wav *.m4a *.aac)",
   "filter.blur_light": "Blur (light)",

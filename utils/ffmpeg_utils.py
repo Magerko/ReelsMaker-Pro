@@ -72,6 +72,9 @@ def use_ffmpeg(path: Optional[str]):
 SUPPORTED_FORMATS = frozenset((
     "mov", "mp4", "matroska", "webm", "avi", "flv", "asf", "gif", "mpeg", "mpegts", "ogg",
 ))
+# A banner may be any picture and music any sound, so there I refuse only the
+# formats that make ffmpeg read other files.
+PLAYLIST_FORMATS = frozenset(("concat", "hls", "applehttp", "dash", "sdp"))
 PROBE_TIMEOUT = 30
 
 # Сколько последних строк вывода ffmpeg держать для сообщения об ошибке. Раньше
@@ -112,7 +115,7 @@ class FFmpegError(RuntimeError):
 
 
 class UnsupportedFormatError(ValueError):
-    """Файл открывается, но это не видео; текст уже переведён."""
+    """Файл не того формата, который здесь годится; текст уже переведён."""
 
     @property
     def user_message(self) -> str:
@@ -360,6 +363,24 @@ def check_input_format(path: str):
         raise UnsupportedFormatError(tr("error.unsupported_format", format=format_name or "?"))
 
 
+def check_extra_input(path: Optional[str]):
+    """Бросает ошибку, если баннер или музыка — плейлист либо не открываются."""
+    if not FFPROBE_PATH_EFFECTIVE or not path or not os.path.exists(path):
+        return
+    try:
+        # ffmpeg 8 no longer recognises HLS under a foreign extension and then
+        # fails as if the picture were broken, hence my own look at the start.
+        with open(path, "rb") as handle:
+            reason = "hls" if handle.read(7) == b"#EXTM3U" else probe_media(path).format_name
+        if not PLAYLIST_FORMATS.intersection(reason.split(",")):
+            return
+    except FFmpegError as error:
+        # ffprobe opens a playlist the way ffmpeg does, so it may also stumble
+        # on what is inside: a network address, a missing segment.
+        reason = error.tail[-1].replace(f"{path}: ", "") if error.tail else error.code_text
+    raise UnsupportedFormatError(tr("error.unsupported_extra", name=os.path.basename(path), reason=reason))
+
+
 def get_video_dimensions(path: str) -> Tuple[int, int]:
     if not FFPROBE_PATH_EFFECTIVE:
         logging.warning("ffprobe not found, cannot get video dimensions.")
@@ -531,6 +552,8 @@ def process_single(
     check_input_format(in_path)
     if filler_path and os.path.exists(filler_path):
         check_input_format(filler_path)
+    check_extra_input(overlay_file)
+    check_extra_input(overlay_audio_path)
     duration = get_video_duration(in_path)
     with subtitle_workdir(srt_path) as (work_dir, subtitle_name):
         cmd = build_render_command(
@@ -590,6 +613,7 @@ def generate_preview(
     check_input_format(in_path)
     if filler_path and os.path.exists(filler_path):
         check_input_format(filler_path)
+    check_extra_input(overlay_file)
     duration = get_video_duration(in_path)
     is_gif_input = in_path.lower().endswith('.gif')
     seek = duration / 2 if duration > 0 and not is_gif_input else 0

@@ -39,6 +39,64 @@ def test_playlist_named_mp4_is_refused(tmp_path, as_filler):
     assert not out.exists()
 
 
+PLAYLISTS = {
+    "concat": "ffconcat version 1.0\nfile secret.mp4\n",
+    "hls": "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsecret.ts\n#EXT-X-ENDLIST\n",
+    "dash": ('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
+             'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" mediaPresentationDuration="PT1S"><Period><AdaptationSet mimeType="video/mp4">'
+             '<Representation id="1" bandwidth="1"><BaseURL>http://127.0.0.1:9/a.mp4</BaseURL>'
+             '</Representation></AdaptationSet></Period></MPD>'),
+    "sdp": "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\nm=video 9 RTP/AVP 96\n"
+           "a=rtpmap:96 H264/90000\n",
+}
+
+
+def render(source, out, **extra):
+    ffmpeg_utils.process_single(
+        in_path=str(source), out_path=str(out), filters=[], zoom_p=100, speed_p=100,
+        overlay_pos="x=0:y=0", output_format=REELS_FORMAT_NAME, blur_background=False,
+        **{"overlay_file": None, **extra})
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("option,name", [("overlay_file", "banner.png"), ("overlay_audio_path", "music.mp3")])
+@pytest.mark.parametrize("kind", list(PLAYLISTS))
+def test_playlist_as_banner_or_music_is_refused(tmp_path, kind, option, name):
+    source = make_clip(tmp_path / "secret.mp4", seconds=1, size="320x240")
+    make_clip(tmp_path / "secret.ts", seconds=1, size="320x240")
+    (tmp_path / name).write_text(PLAYLISTS[kind], encoding="ascii")
+    with pytest.raises(UnsupportedFormatError) as caught:
+        render(source, tmp_path / "out.mp4", **{option: str(tmp_path / name)})
+    assert name in describe_error(caught.value)
+    assert not (tmp_path / "out.mp4").exists()
+
+
+@needs_ffmpeg
+def test_playlist_as_banner_is_refused_in_preview(tmp_path):
+    source = make_clip(tmp_path / "secret.mp4", seconds=1, size="320x240")
+    banner = tmp_path / "banner.png"
+    banner.write_text(PLAYLISTS["concat"], encoding="ascii")
+    with pytest.raises(UnsupportedFormatError):
+        ffmpeg_utils.generate_preview(
+            in_path=source, out_path=str(tmp_path / "out.png"), filters=[], zoom_p=100, overlay_file=str(banner),
+            overlay_pos="x=0:y=0", output_format=REELS_FORMAT_NAME, blur_background=False)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("option,name", [
+    ("overlay_file", "b.png"), ("overlay_file", "b.jpg"), ("overlay_file", "b.bmp"), ("overlay_file", "b.webp"),
+    ("overlay_file", "b.gif"), ("overlay_audio_path", "m.mp3"), ("overlay_audio_path", "m.wav"),
+    ("overlay_audio_path", "m.m4a"), ("overlay_audio_path", "m.aac")])
+def test_ordinary_banner_and_music_still_render(tmp_path, option, name):
+    source = make_clip(tmp_path / "in.mp4", seconds=1, size="320x240")
+    extra = str(tmp_path / name)
+    lavfi = "testsrc=size=64x64:rate=5:duration=0.4" if option == "overlay_file" else "sine=duration=1"
+    frames = ["-frames:v", "1"] if name.endswith(("png", "jpg", "bmp", "webp")) else []
+    subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", lavfi, *frames, extra], check=True)
+    render(source, tmp_path / "out.mp4", **{option: extra})
+    assert (tmp_path / "out.mp4").stat().st_size > 0
+
+
 @needs_ffmpeg
 def test_broken_file_keeps_ffmpegs_own_explanation(tmp_path):
     broken = tmp_path / "broken.mp4"
