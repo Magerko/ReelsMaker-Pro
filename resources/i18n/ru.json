@@ -24,6 +24,8 @@
   "dialog.quit_while_processing": "Идёт обработка видео. Остановить и выйти?",
   "error.exit_code": "код возврата {code}",
   "error.ffmpeg": "FFmpeg завершился с ошибкой (код {code}). Последние строки лога:\n{log}",
+  "error.internal": "Внутренняя ошибка, подробности в журнале:\n{path}",
+  "error.internal_title": "Внутренняя ошибка",
   "error.not_found": "Файл не найден: {error}",
   "error.out_dir": "Не удалось создать выходную папку {path}: {error}",
   "error.srt_missing": "Файл субтитров не найден: {path}",

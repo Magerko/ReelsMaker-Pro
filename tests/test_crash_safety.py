@@ -172,6 +172,8 @@ from PyQt5.QtCore import QTimer
 import PyQt5.QtWidgets as qt
 def boom():
     raise ValueError("slot failed")
+# Any real message box crashes Qt's offscreen platform on Windows.
+qt.QMessageBox.open = lambda box: None
 main.VideoUnicApp.show = lambda self: (QTimer.singleShot(100, boom), QTimer.singleShot(400, qt.QApplication.quit))
 main.main()
 """
@@ -180,3 +182,78 @@ main.main()
     log = (tmp_path / "ReelsMakerPro" / "app.log").read_text(encoding="utf-8")
     assert result.returncode == 0, log
     assert "Unhandled exception" in log and "ValueError: slot failed" in log
+
+
+NOTICE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import main
+from PyQt5.QtCore import QThread, QTimer
+from PyQt5.QtWidgets import QApplication, QMessageBox
+from utils.i18n import tr
+
+def log(*parts):
+    print(*parts, flush=True)
+
+def opened(box):
+    log("BOX", QThread.currentThread() == QApplication.instance().thread(), repr(box.text()), box.windowTitle())
+
+QMessageBox.open = opened
+
+class Failing(QThread):
+    def run(self):
+        raise ValueError("thread failed")
+
+def boom():
+    raise ValueError("slot failed")
+
+def state(content):
+    log("STATE", content.process_button.isEnabled(), content.process_button.text() == tr("main.process"),
+        content.video_list_widget.isEnabled())
+
+def show(window):
+    content = window.processing_widget
+    content.set_controls_enabled(False)
+    content.set_processing_state(True)
+    window.failing = Failing()
+    for delay, call in ((50, window.failing.start), (200, boom), (300, boom), (400, boom)):
+        QTimer.singleShot(delay, call)
+    QTimer.singleShot(700, lambda: (state(content), window.failing.wait(), QApplication.quit()))
+
+main.VideoUnicApp.show = show
+%s
+main.main()
+"""
+
+
+def run_notice(tmp_path, extra=""):
+    env = dict(os.environ, APPDATA=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path), QT_QPA_PLATFORM="offscreen",
+               PYTHONIOENCODING="utf-8")
+    result = subprocess.run([sys.executable, "-c", NOTICE % extra, ROOT], env=env, capture_output=True, timeout=60)
+    log = (tmp_path / "ReelsMakerPro" / "app.log").read_text(encoding="utf-8")
+    assert result.returncode == 0, log
+    lines = result.stdout.decode("utf-8").splitlines()
+    return [line for line in lines if line.startswith(("BOX", "STATE"))], log
+
+
+def test_user_is_told_once_about_an_internal_error(tmp_path):
+    lines, log = run_notice(tmp_path)
+    boxes = [line for line in lines if line.startswith("BOX")]
+    assert len(boxes) == 1 and boxes[0].startswith("BOX True"), lines
+    assert "app.log" in boxes[0]
+    assert log.count("Unhandled exception") == 4
+    # No batch is running, so the window must not go on saying that it is.
+    assert "STATE True True True" in lines
+
+
+def test_failure_while_telling_does_not_repeat_itself(tmp_path):
+    _, log = run_notice(tmp_path, """
+def broken(*_):
+    raise RuntimeError("cannot show")
+QMessageBox.open = broken
+import ui.main_window
+ui.main_window.ProcessingWidgetContent.recover_controls = broken
+""")
+    assert log.count("Unhandled exception") == 4
+    assert log.count("Cannot show the error") == 1
+    assert log.count("Cannot restore the window") == 4

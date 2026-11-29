@@ -24,6 +24,8 @@
   "dialog.quit_while_processing": "视频仍在处理中。停止并退出吗？",
   "error.exit_code": "退出代码 {code}",
   "error.ffmpeg": "FFmpeg 出错（代码 {code}）。日志末尾：\n{log}",
+  "error.internal": "发生内部错误，详细信息见日志：\n{path}",
+  "error.internal_title": "内部错误",
   "error.not_found": "找不到文件：{error}",
   "error.out_dir": "无法创建输出文件夹 {path}：{error}",
   "error.srt_missing": "找不到字幕文件：{path}",

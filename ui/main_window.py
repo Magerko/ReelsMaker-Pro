@@ -932,18 +932,18 @@ class ProcessingWidgetContent(QWidget):
         self.preview_thread.start()
 
     def on_preview_finished(self, image_path):
+        self.set_controls_enabled(True)
         if os.path.exists(image_path):
             pixmap = QPixmap(image_path)
             self.preview_label.setPixmap(
                 pixmap.scaled(self.preview_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
         else:
             self.preview_label.setText(tr("preview.file_missing"))
-        self.set_controls_enabled(True)
 
     def on_preview_error(self, error_msg):
+        self.set_controls_enabled(True)
         self.preview_label.setText(tr("preview.failed_short"))
         QMessageBox.critical(self, tr("preview.failed_title"), tr("preview.failed", error=error_msg))
-        self.set_controls_enabled(True)
 
     def set_controls_enabled(self, enabled):
         self.process_button.setEnabled(enabled)
@@ -1291,6 +1291,14 @@ class ProcessingWidgetContent(QWidget):
         self.processing_thread = None
         if thread is not None:
             thread.deleteLater()
+        self.set_controls_enabled(True)
+        self.set_processing_state(False)
+
+    def recover_controls(self):
+        """Возвращает кнопки после сбоя, если ничего на самом деле не выполняется."""
+        for thread in (self.processing_thread, self.preview_thread):
+            if thread is not None and thread.isRunning():
+                return
         self.set_controls_enabled(True)
         self.set_processing_state(False)
 

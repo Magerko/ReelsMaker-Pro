@@ -24,6 +24,8 @@
   "dialog.quit_while_processing": "Videos are still being processed. Stop and quit?",
   "error.exit_code": "exit code {code}",
   "error.ffmpeg": "FFmpeg failed (code {code}). Last lines of its log:\n{log}",
+  "error.internal": "An internal error occurred. Details are in the log:\n{path}",
+  "error.internal_title": "Internal error",
   "error.not_found": "File not found: {error}",
   "error.out_dir": "Cannot create the output folder {path}: {error}",
   "error.srt_missing": "Subtitle file not found: {path}",

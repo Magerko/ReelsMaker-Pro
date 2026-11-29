@@ -10,8 +10,9 @@ import logging
 project_root = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, project_root)
 
+from ui.error_notice import ErrorNotice
 from ui.main_window import VideoUnicApp
-from utils.constants import APP_NAME, APP_VERSION
+from utils.constants import APP_NAME, APP_VERSION, LOG_FILE
 from utils import ffmpeg_utils
 from utils.file_utils import remove_stale_temp_dirs
 from utils.i18n import current_language, language_from_locale, set_language
@@ -24,14 +25,16 @@ def set_app_user_model_id(app_id):
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
 
 
+def log_path():
+    return os.path.join(user_data_dir(), LOG_FILE)
+
+
 def setup_logging():
     # Лог рядом с программой не годится: в собранном виде это временная папка,
     # которая удаляется при выходе, а в Program Files запись запрещена - то
     # есть крэш-лог пропадал ровно тогда, когда он нужен.
-    log_dir = user_data_dir()
-    os.makedirs(log_dir, exist_ok=True)
-    handlers = [logging.FileHandler(os.path.join(log_dir, 'app.log'),
-                                    mode='w', encoding='utf-8')]
+    os.makedirs(user_data_dir(), exist_ok=True)
+    handlers = [logging.FileHandler(log_path(), mode='w', encoding='utf-8')]
     # В оконной сборке стандартного вывода нет, и StreamHandler по нему падает.
     if sys.stdout is not None:
         handlers.append(logging.StreamHandler(sys.stdout))
@@ -62,11 +65,21 @@ def setup_language(app):
         app.installTranslator(translator)
 
 
+error_notice = None
+
+
 def log_unhandled(kind, error, traceback):
     logging.critical("Unhandled exception", exc_info=(kind, error, traceback))
+    if error_notice is not None and issubclass(kind, Exception):
+        try:
+            error_notice.report()
+        except RuntimeError:
+            # Qt has already destroyed the window: the program is on its way out.
+            logging.warning("No window to report the exception in")
 
 
 def main():
+    global error_notice
     setup_logging()
     # With the default hook PyQt5 aborts the whole program on an exception in a slot.
     sys.excepthook = log_unhandled
@@ -86,12 +99,16 @@ def main():
     set_app_user_model_id(f'Magerko.{APP_NAME}.{APP_VERSION}')
 
     w = VideoUnicApp()
+    error_notice = ErrorNotice(w, log_path())
     if not ffmpeg_utils.FFMPEG_PATH_EFFECTIVE:
         logging.error("ffmpeg not found next to the application or on PATH.")
     w.show()
     # По этой строке сборка релиза проверяет, что собранное окно открывается.
     logging.info("Main window shown.")
-    sys.exit(app.exec_())
+    code = app.exec_()
+    # A global that outlived the application would keep the window alive with it.
+    error_notice = None
+    sys.exit(code)
 
 
 if __name__ == "__main__":
