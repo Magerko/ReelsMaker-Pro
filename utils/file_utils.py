@@ -2,6 +2,7 @@ import logging
 import os
 import mimetypes
 import shutil
+import stat
 import tempfile
 import time
 from typing import List, Optional
@@ -14,6 +15,12 @@ TEMP_PREFIXES = ("reelsmaker_", "reels_maker_")
 STALE_SECONDS = 24 * 3600
 
 
+def _is_real_dir(entry: os.DirEntry) -> bool:
+    # DirEntry.is_junction appeared in Python 3.12, so I ask for the attribute.
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return entry.is_dir(follow_symlinks=False) and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
 def remove_stale_temp_dirs(base_dir: Optional[str] = None):
     """Убирает временные папки, оставшиеся от прошлых падений программы."""
     try:
@@ -23,8 +30,7 @@ def remove_stale_temp_dirs(base_dir: Optional[str] = None):
         return
     for entry in entries:
         try:
-            if (not entry.name.startswith(TEMP_PREFIXES) or entry.is_junction()
-                    or not entry.is_dir(follow_symlinks=False)):
+            if not entry.name.startswith(TEMP_PREFIXES) or not _is_real_dir(entry):
                 continue
             # Another running copy may own the folder: go by the newest thing in it.
             newest = max([entry.stat().st_mtime] + [item.stat().st_mtime for item in os.scandir(entry.path)])
