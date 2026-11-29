@@ -240,3 +240,17 @@ def test_split_screen_render_ends_with_main_video(tmp_path, case):
     # Before the fix this render never finished and kept growing the file.
     subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True, timeout=30)
     assert probe(out)[2] == pytest.approx(duration, abs=0.15)
+
+
+@needs_ffmpeg
+def test_gif_banner_does_not_make_the_render_endless(tmp_path):
+    from conftest import make_clip
+    source = make_clip(tmp_path / "main.mp4", seconds=1.5, size="320x240", audio=False)
+    banner = str(tmp_path / "banner.gif")
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=size=40x40:rate=10:duration=0.5", banner], check=True)
+    out = tmp_path / "out.mp4"
+    cmd = build_render_command(source, str(out), [], 1.0, 1.0, banner, "top_left", REELS_FORMAT_NAME, False,
+                               has_audio=False, codec="libx264")
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error"] + cmd, check=True, timeout=30)
+    assert probe(out)[2] == pytest.approx(1.5, abs=0.15)

@@ -76,6 +76,7 @@ class VideoGraph:
     speed_factor: float = 1.0
     overlay_label: Optional[str] = None
     overlay_pos: str = ""
+    overlay_looped: bool = False
     final_format: str = "format=pix_fmts=yuv420p"
     face_crop: Optional[str] = None
 
@@ -197,7 +198,9 @@ def build_video_graph(main_label: str, graph: VideoGraph) -> List[str]:
         index += 1
         overlay_label = next_label()
         parts.append(f"{graph.overlay_label}format=rgba{alpha_label}")
-        parts.append(f"{node}{alpha_label}overlay={position}{overlay_label}")
+        # A looped GIF banner never ends, so the result has to end with the video.
+        ending = ":shortest=1" if graph.overlay_looped else ""
+        parts.append(f"{node}{alpha_label}overlay={position}{ending}{overlay_label}")
         node = overlay_label
 
     parts.append(f"{node}{graph.final_format}[vout]")
@@ -336,8 +339,10 @@ def build_render_command(
         input_count += 1
 
     overlay_label = None
+    overlay_looped = False
     if overlay_file and os.path.exists(overlay_file):
         if overlay_file.lower().endswith('.gif'):
+            overlay_looped = True
             cmd.extend(["-stream_loop", "-1"])
         cmd.extend(["-i", overlay_file])
         overlay_label = f"[{input_count}:v]"
@@ -367,6 +372,7 @@ def build_render_command(
         speed_factor=speed_factor,
         overlay_label=overlay_label,
         overlay_pos=overlay_pos,
+        overlay_looped=overlay_looped,
         face_crop=_face_crop(face_keypoints, unique['head'] if unique and not is_gif_input else 0.0),
     )
     parts = build_video_graph("[0:v]", graph)
