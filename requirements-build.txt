@@ -1,0 +1,4 @@
+# What the release is built with. requirements-build.lock is made from this file:
+#   uv pip compile requirements-build.txt --generate-hashes --python-version 3.12 --python-platform windows -o requirements-build.lock
+-r requirements-dev.txt
+pyinstaller==6.22.3
