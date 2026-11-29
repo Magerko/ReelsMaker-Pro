@@ -1,11 +1,15 @@
 """Source files are checked by content: no playlists, no protocols but file."""
 import os
 import subprocess
+import sys
+import threading
+import time
 
 import pytest
 
 from conftest import FFMPEG, make_clip, needs_ffmpeg
 from utils import ffmpeg_utils
+from utils.cancel import CancelToken, Cancelled
 from utils.constants import REELS_FORMAT_NAME
 from utils.ffmpeg_utils import UnsupportedFormatError, check_input_format
 from utils.filter_graph import build_preview_command, build_render_command
@@ -132,21 +136,78 @@ def test_every_input_allows_only_local_files(tmp_path):
         assert all(cmd[i - 2:i] == ["-protocol_whitelist", "file"] for i in places)
 
 
+class SlowProbe:
+    """An ffprobe that answers only from the given call on, if at all."""
+    returncode = 0
+    args = ["ffprobe"]
+
+    def __init__(self, timeouts, awake_after=None):
+        self.timeouts, self.awake_after = timeouts, awake_after
+
+    def communicate(self, timeout=None):
+        if timeout is None:
+            return "", ""
+        self.timeouts.append(timeout)
+        if self.awake_after is None or len(self.timeouts) <= self.awake_after:
+            raise subprocess.TimeoutExpired("ffprobe", timeout)
+        return '{"format": {"format_name": "mov,mp4", "duration": "1"}, "streams": []}', ""
+
+    def kill(self):
+        pass
+
+    def poll(self):
+        return 0
+
+
 def test_probes_do_not_wait_forever(monkeypatch):
     monkeypatch.setattr(ffmpeg_utils, "FFPROBE_PATH_EFFECTIVE", "ffprobe")
     timeouts = []
-
-    def slow(*_, **kwargs):
-        timeouts.append(kwargs["timeout"])
-        raise subprocess.TimeoutExpired("ffprobe", kwargs["timeout"])
-
-    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", slow)
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "Popen", lambda *_, **__: SlowProbe(timeouts))
+    monkeypatch.setattr("utils.cancel.adopt", lambda process: None)
     assert ffmpeg_utils.get_video_duration("a.mp4") == 0.0
     assert ffmpeg_utils.get_video_dimensions("a.mp4") == (0, 0)
     assert ffmpeg_utils.has_audio_stream("a.mp4") is True
     with pytest.raises(ffmpeg_utils.FFmpegError):
         check_input_format("a.mp4")
     assert timeouts == [30] * 4
+
+
+def test_slow_file_in_a_batch_gets_a_second_longer_try(monkeypatch, tmp_path):
+    monkeypatch.setattr(ffmpeg_utils, "FFPROBE_PATH_EFFECTIVE", "ffprobe")
+    monkeypatch.setattr("utils.cancel.adopt", lambda process: None)
+    timeouts = []
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "Popen", lambda *_, **__: SlowProbe(timeouts, awake_after=1))
+    path = str(tmp_path / "sleeping.mp4")
+    check_input_format(path, CancelToken())
+    assert timeouts == [30, 120]
+    check_input_format(path)
+    assert timeouts == [30, 120], "the answer must be remembered"
+
+    timeouts.clear()
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "Popen", lambda *_, **__: SlowProbe(timeouts))
+    with pytest.raises(ffmpeg_utils.FFmpegError) as caught:
+        check_input_format(str(tmp_path / "dead.mp4"), CancelToken())
+    assert timeouts == [30, 120] and "no answer in 120 s" in describe_error(caught.value)
+
+
+def test_stop_interrupts_a_hanging_ffprobe(monkeypatch, tmp_path):
+    # Python stands in for an ffprobe that never answers.
+    monkeypatch.setattr(ffmpeg_utils, "FFPROBE_PATH_EFFECTIVE", sys.executable)
+    real = subprocess.Popen
+    started = []
+
+    def hanging(cmd, **kwargs):
+        started.append(real([cmd[0], "-c", "import time; time.sleep(60)"], **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "Popen", hanging)
+    token = CancelToken()
+    threading.Timer(0.5, token.cancel).start()
+    begin = time.monotonic()
+    with pytest.raises(Cancelled):
+        check_input_format(str(tmp_path / "a.mp4"), token)
+    assert time.monotonic() - begin < 10
+    assert len(started) == 1 and started[0].poll() is not None
 
 
 @pytest.fixture
@@ -221,7 +282,7 @@ def test_one_ffprobe_per_file_until_it_changes(tmp_path, monkeypatch):
     path = make_clip(tmp_path / "a.mp4", seconds=1, size="320x240")
     calls = []
     real = ffmpeg_utils._ffprobe
-    monkeypatch.setattr(ffmpeg_utils, "_ffprobe", lambda *a: calls.append(a) or real(*a))
+    monkeypatch.setattr(ffmpeg_utils, "_ffprobe", lambda *a, **k: calls.append(a) or real(*a, **k))
     for _ in range(2):
         check_input_format(path)
         assert ffmpeg_utils.get_video_duration(path) == pytest.approx(1, abs=0.1)

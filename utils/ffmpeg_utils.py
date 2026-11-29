@@ -8,11 +8,11 @@ import platform
 import shlex
 import shutil
 import re
+import threading
 from typing import List, NamedTuple, Optional, Tuple, Dict, Callable
 import logging
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import contextmanager
-from functools import lru_cache
 
 from .cancel import CancelToken, Cancelled, tracked
 from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, REELS_FORMAT_NAME, VIDEO_EXTENSIONS
@@ -83,6 +83,9 @@ SUPPORTED_FORMATS = frozenset((
 # formats that make ffmpeg read other files.
 PLAYLIST_FORMATS = frozenset(("concat", "hls", "applehttp", "dash", "sdp"))
 PROBE_TIMEOUT = 30
+# The second try in a batch: a sleeping network drive or an on-demand cloud
+# file may need minutes to wake up.
+PROBE_RETRY_TIMEOUT = 120
 
 # Сколько последних строк вывода ffmpeg держать для сообщения об ошибке. Раньше
 # копился весь вывод уровня debug: на длинном ролике это сотни мегабайт.
@@ -312,12 +315,25 @@ def detect_crop_dimensions(path: str, cancel_token: Optional[CancelToken] = None
 # ==============================================================================
 
 
-def _ffprobe(path: str, *arguments: str) -> subprocess.CompletedProcess:
+def _ffprobe(path: str, *arguments: str, timeout: float = PROBE_TIMEOUT,
+             cancel_token: Optional[CancelToken] = None) -> subprocess.CompletedProcess:
+    if cancel_token:
+        cancel_token.raise_if_cancelled()
     creationflags, startupinfo = _hidden_window_flags()
-    return subprocess.run(
+    process = subprocess.Popen(
         [FFPROBE_PATH_EFFECTIVE, "-v", "error", *PROTOCOL_ARGS, *arguments, os.path.abspath(path)],
-        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=PROBE_TIMEOUT,
-        stdin=subprocess.DEVNULL, creationflags=creationflags, startupinfo=startupinfo)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+        text=True, encoding='utf-8', errors='replace', creationflags=creationflags, startupinfo=startupinfo)
+    with tracked(cancel_token, process):
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+    if cancel_token:
+        cancel_token.raise_if_cancelled()
+    return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
 class MediaInfo(NamedTuple):
@@ -326,7 +342,11 @@ class MediaInfo(NamedTuple):
     has_audio: bool
 
 
-def probe_media(path: str) -> MediaInfo:
+_probe_cache = OrderedDict()
+_probe_lock = threading.Lock()
+
+
+def probe_media(path: str, cancel_token: Optional[CancelToken] = None) -> MediaInfo:
     # Starting ffprobe costs up to a second on a busy machine, and one file is
     # asked about several times on its way through the batch.
     path = os.path.abspath(path)
@@ -335,16 +355,30 @@ def probe_media(path: str) -> MediaInfo:
         version = stat.st_mtime_ns, stat.st_size
     except OSError:
         version = 0, 0
-    return _probe_media(path, *version)
+    key = (path, *version)
+    with _probe_lock:
+        info = _probe_cache.get(key)
+    if info is None:
+        info = _probe_media(path, cancel_token)
+        with _probe_lock:
+            _probe_cache[key] = info
+            while len(_probe_cache) > 256:
+                _probe_cache.popitem(last=False)
+    return info
 
 
-@lru_cache(maxsize=256)
-def _probe_media(path: str, _mtime: int, _size: int) -> MediaInfo:
+def _probe_media(path: str, cancel_token: Optional[CancelToken]) -> MediaInfo:
     name = os.path.basename(path)
-    try:
-        result = _ffprobe(path, "-show_entries", "format=format_name,duration:stream=codec_type", "-of", "json")
-    except subprocess.TimeoutExpired:
-        raise FFmpegError(1, name, [f"ffprobe: no answer in {PROBE_TIMEOUT} s"]) from None
+    # I wait long only where Stop can cut it short; a preview gives up early.
+    for timeout in (PROBE_TIMEOUT, PROBE_RETRY_TIMEOUT) if cancel_token else (PROBE_TIMEOUT,):
+        try:
+            result = _ffprobe(path, "-show_entries", "format=format_name,duration:stream=codec_type",
+                              "-of", "json", timeout=timeout, cancel_token=cancel_token)
+            break
+        except subprocess.TimeoutExpired:
+            logger.warning("ffprobe gave no answer on '%s' in %s s", name, timeout)
+    else:
+        raise FFmpegError(1, name, [f"ffprobe: no answer in {timeout} s"])
     if result.returncode != 0:
         raise FFmpegError(result.returncode, name, [s.strip() for s in result.stderr.splitlines() if s.strip()])
     data = json.loads(result.stdout)
@@ -357,7 +391,7 @@ def _probe_media(path: str, _mtime: int, _size: int) -> MediaInfo:
                      any(stream.get("codec_type") == "audio" for stream in data.get("streams", [])))
 
 
-def check_input_format(path: str):
+def check_input_format(path: str, cancel_token: Optional[CancelToken] = None):
     """Бросает ошибку, если файл не видео: например, плейлист с именем .mp4.
 
     ffmpeg goes by the content, not by the extension: a concat script named
@@ -365,12 +399,12 @@ def check_input_format(path: str):
     """
     if not FFPROBE_PATH_EFFECTIVE:
         return
-    format_name = probe_media(path).format_name
+    format_name = probe_media(path, cancel_token).format_name
     if not SUPPORTED_FORMATS.intersection(format_name.split(",")):
         raise UnsupportedFormatError(tr("error.unsupported_format", format=format_name or "?"))
 
 
-def check_extra_input(path: Optional[str]):
+def check_extra_input(path: Optional[str], cancel_token: Optional[CancelToken] = None):
     """Бросает ошибку, если баннер или музыка — плейлист либо не открываются."""
     if not FFPROBE_PATH_EFFECTIVE or not path or not os.path.exists(path):
         return
@@ -378,7 +412,7 @@ def check_extra_input(path: Optional[str]):
         # ffmpeg 8 no longer recognises HLS under a foreign extension and then
         # fails as if the picture were broken, hence my own look at the start.
         with open(path, "rb") as handle:
-            reason = "hls" if handle.read(7) == b"#EXTM3U" else probe_media(path).format_name
+            reason = "hls" if handle.read(7) == b"#EXTM3U" else probe_media(path, cancel_token).format_name
         if not PLAYLIST_FORMATS.intersection(reason.split(",")):
             return
     except FFmpegError as error:
@@ -556,11 +590,11 @@ def process_single(
     # ffmpeg runs in the subtitle folder, so every other path must be absolute.
     in_path, out_path, overlay_file, overlay_audio_path, filler_path = (
         _absolute(p) for p in (in_path, out_path, overlay_file, overlay_audio_path, filler_path))
-    check_input_format(in_path)
+    check_input_format(in_path, cancel_token)
     if filler_path and os.path.exists(filler_path):
-        check_input_format(filler_path)
-    check_extra_input(overlay_file)
-    check_extra_input(overlay_audio_path)
+        check_input_format(filler_path, cancel_token)
+    check_extra_input(overlay_file, cancel_token)
+    check_extra_input(overlay_audio_path, cancel_token)
     duration = get_video_duration(in_path)
     with subtitle_workdir(srt_path) as (work_dir, subtitle_name):
         cmd = build_render_command(

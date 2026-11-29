@@ -242,7 +242,7 @@ class Worker(QThread):
         total = len(self.files)
         prepared = Prepared()
         try:
-            check_input_format(path)
+            check_input_format(path, token)
             if self.auto_crop:
                 self._emit_status(prepare_line=tr("status.detect_crop", index=index + 1, total=total))
                 prepared.crop_filter = detect_crop_dimensions(path, cancel_token=token)
