@@ -10,7 +10,8 @@ from utils.constants import CODECS, choose_codec
 @pytest.mark.parametrize("working,saved,expected", [
     (["libx264"], None, "libx264"),
     (["libx264", "h264_nvenc", "hevc_nvenc"], None, "h264_nvenc"),
-    (["libx264", "h264_qsv", "h264_amf"], None, "h264_amf"),
+    (["libx264", "h264_amf", "h264_qsv"], None, "h264_qsv"),
+    (["libx264", "h264_amf"], None, "libx264"),
     (["libx264", "hevc_qsv"], None, "libx264"),
     (["libx264", "h264_nvenc"], "libx264", "libx264"),
     (["libx264", "h264_nvenc", "hevc_nvenc"], "hevc_nvenc", "hevc_nvenc"),

@@ -209,8 +209,9 @@ CODECS = {
 }
 DEFAULT_CODEC = "libx264"
 # Picked on their own, in this order, if the probe shows they work. H.265 is
-# left to the user: not every player and platform takes it.
-AUTO_HARDWARE_CODECS = ("h264_nvenc", "h264_amf", "h264_qsv")
+# left to the user: not every player and platform takes it. So is AMF: it ignores
+# -cq, so I have no control over its quality yet.
+AUTO_HARDWARE_CODECS = ("h264_nvenc", "h264_qsv")
 
 
 def choose_codec(working, saved=None):
