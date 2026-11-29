@@ -1,9 +1,38 @@
+import logging
 import os
 import mimetypes
-from typing import List
+import shutil
+import tempfile
+import time
+from typing import List, Optional
 from .constants import VIDEO_EXTENSIONS, GIF_EXTENSIONS
 
 mimetypes.init()
+logger = logging.getLogger(__name__)
+
+TEMP_PREFIXES = ("reelsmaker_", "reels_maker_")
+STALE_SECONDS = 24 * 3600
+
+
+def remove_stale_temp_dirs(base_dir: Optional[str] = None):
+    """Убирает временные папки, оставшиеся от прошлых падений программы."""
+    try:
+        entries = list(os.scandir(base_dir or tempfile.gettempdir()))
+    except OSError as error:
+        logger.warning("Cannot look for stale temp folders: %s", error)
+        return
+    for entry in entries:
+        try:
+            if (not entry.name.startswith(TEMP_PREFIXES) or entry.is_junction()
+                    or not entry.is_dir(follow_symlinks=False)):
+                continue
+            # Another running copy may own the folder: go by the newest thing in it.
+            newest = max([entry.stat().st_mtime] + [item.stat().st_mtime for item in os.scandir(entry.path)])
+            if time.time() - newest > STALE_SECONDS:
+                shutil.rmtree(entry.path, ignore_errors=True)
+                logger.info("Removed stale temp folder %s", entry.path)
+        except OSError as error:
+            logger.warning("Cannot check temp folder %s: %s", entry.path, error)
 
 
 def is_video_file(path: str) -> bool:

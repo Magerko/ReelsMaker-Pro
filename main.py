@@ -1,6 +1,7 @@
 import sys
 import os
 import ctypes
+import threading
 from PyQt5.QtCore import QLibraryInfo, QLocale, QTranslator
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtGui import QIcon
@@ -12,6 +13,7 @@ sys.path.insert(0, project_root)
 from ui.main_window import VideoUnicApp
 from utils.constants import APP_NAME, APP_VERSION
 from utils import ffmpeg_utils
+from utils.file_utils import remove_stale_temp_dirs
 from utils.i18n import current_language, language_from_locale, set_language
 from utils.path_utils import resource_path, user_data_dir
 from utils.settings_store import load_settings
@@ -60,9 +62,17 @@ def setup_language(app):
         app.installTranslator(translator)
 
 
+def log_unhandled(kind, error, traceback):
+    logging.critical("Unhandled exception", exc_info=(kind, error, traceback))
+
+
 def main():
     setup_logging()
+    # With the default hook PyQt5 aborts the whole program on an exception in a slot.
+    sys.excepthook = log_unhandled
     logging.info(f"{APP_NAME} {APP_VERSION} started.")
+
+    threading.Thread(target=remove_stale_temp_dirs, daemon=True).start()
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)

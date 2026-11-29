@@ -7,6 +7,8 @@
 import threading
 from contextlib import contextmanager
 
+from .process_job import adopt
+
 
 class Cancelled(Exception):
     """Работа прервана по просьбе пользователя."""
@@ -50,7 +52,12 @@ class CancelToken:
 
 @contextmanager
 def tracked(token, process):
-    """То же, что token.track, но допускает token=None."""
+    """То же, что token.track, но допускает token=None.
+
+    Every long-running child passes through here, so this is also where I tie
+    it to the life of the program.
+    """
+    adopt(process)
     if token is None:
         yield process
     else:

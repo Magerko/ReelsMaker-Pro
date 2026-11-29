@@ -903,6 +903,8 @@ class ProcessingWidgetContent(QWidget):
             return
 
         in_path = selected_items[0].data(Qt.UserRole)
+        # Another copy of the program may have cleaned this folder as a stale one.
+        os.makedirs(self.parent_window.temp_dir, exist_ok=True)
         temp_preview_path = os.path.join(self.parent_window.temp_dir, f"preview_{uuid.uuid4()}.png")
 
         crop_filter = None
