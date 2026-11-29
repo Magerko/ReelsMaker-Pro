@@ -8,6 +8,7 @@ import logging
 import os
 from typing import Dict, Optional
 
+from .constants import CODECS
 from .i18n import LANGUAGES
 from .path_utils import user_data_dir
 
@@ -23,6 +24,7 @@ _CHECKS = {
     "theme": lambda value: isinstance(value, str) and value.lower() in ("dark", "light"),
     "language": lambda value: isinstance(value, str) and value in LANGUAGES,
     "whisper_device": lambda value: isinstance(value, str) and value in ("auto", "cpu", "cuda"),
+    "codec": lambda value: isinstance(value, str) and value in CODECS.values(),
     "subtitle_style": lambda value: isinstance(value, dict),
 }
 

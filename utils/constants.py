@@ -207,6 +207,18 @@ CODECS = {
     "AMD (H.264 | h264_amf)": "h264_amf",
     "AMD (H.265 | hevc_amf)": "hevc_amf",
 }
+DEFAULT_CODEC = "libx264"
+# Picked on their own, in this order, if the probe shows they work. H.265 is
+# left to the user: not every player and platform takes it.
+AUTO_HARDWARE_CODECS = ("h264_nvenc", "h264_amf", "h264_qsv")
+
+
+def choose_codec(working, saved=None):
+    """Кодек из рабочих: сохранённый выбор человека, иначе аппаратный, иначе CPU."""
+    for codec in (saved, *AUTO_HARDWARE_CODECS, DEFAULT_CODEC):
+        if codec in working:
+            return codec
+    return next(iter(working), DEFAULT_CODEC)
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large"]
 # Коды ISO 639-1, их понимает faster-whisper; "auto" — определить по речи.

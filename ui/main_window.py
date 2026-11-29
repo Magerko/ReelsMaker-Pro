@@ -22,7 +22,8 @@ from utils.file_utils import is_video_file, find_videos_in_folder
 from utils.constants import (
     FILTERS, FILTER_GROUPS, OVERLAY_POSITIONS, REELS_FORMAT_NAME, OUTPUT_FORMATS, CODECS,
     SPLIT_LAYOUTS, SPLIT_POSITIONS, SPLIT_CONTENT_TOP, SCENARIOS, RANDOM_FILLER,
-    WHISPER_MODELS, WHISPER_LANGUAGES, APP_NAME, APP_VERSION, REELS_WIDTH, REELS_HEIGHT
+    WHISPER_MODELS, WHISPER_LANGUAGES, APP_NAME, APP_VERSION, REELS_WIDTH, REELS_HEIGHT,
+    choose_codec
 )
 from utils.ffmpeg_utils import (generate_preview, detect_crop_dimensions,
                                 list_filler_presets, detect_available_codecs,
@@ -353,6 +354,9 @@ class ProcessingWidgetContent(QWidget):
             # Значение храним в данных пункта: подпись меняется после проверки.
             self.codec_combo.addItem(label, codec_value)
         self.codec_combo.setToolTip(tr("format.codec_checking"))
+        select_data(self.codec_combo, self.parent_window.settings.get('codec'))
+        # activated fires only for a choice made by hand, so I never save my own.
+        self.codec_combo.activated.connect(self.on_codec_chosen)
         ofg_layout.addWidget(self.codec_combo)
 
         # Какие кодировщики реально работают, выясняем в фоне: каждая проверка
@@ -1021,6 +1025,10 @@ class ProcessingWidgetContent(QWidget):
                 self.subs_off_radio.setChecked(True)
             self.on_subs_mode_changed()
 
+    def on_codec_chosen(self, *_):
+        self.parent_window.settings['codec'] = self.codec_combo.currentData()
+        self.parent_window.save_settings()
+
     def on_codecs_detected(self, availability):
         if not availability:
             self.codec_combo.setToolTip(
@@ -1041,8 +1049,9 @@ class ProcessingWidgetContent(QWidget):
                 item.setEnabled(False)
             self.codec_combo.setItemText(index, tr("format.codec_unsupported", label=label))
 
-        if working and self.codec_combo.currentIndex() not in working:
-            self.codec_combo.setCurrentIndex(working[0])
+        if working:
+            select_data(self.codec_combo, choose_codec(
+                [self.codec_combo.itemData(i) for i in working], self.parent_window.settings.get('codec')))
 
         hardware = [self.codec_combo.itemText(i) for i in working
                     if not self.codec_combo.itemText(i).startswith("CPU")]
