@@ -3,7 +3,6 @@ import logging
 import os
 import random
 import shutil
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -19,7 +18,7 @@ from utils.ffmpeg_utils import (
     check_input_format, detect_crop_dimensions, get_video_duration, has_audio_stream, pick_random_filler,
     process_single,
 )
-from utils.file_utils import rename_new
+from utils.file_utils import make_temp_dir, rename_new
 from utils.i18n import tr
 from utils.subtitle_style import write_highlight_ass
 from utils.subtitle_utils import extract_audio, generate_srt_from_whisper
@@ -380,7 +379,7 @@ class Worker(QThread):
 
         # Временные файлы — в системной временной папке, а не рядом с
         # результатами: при сбое там оставались .wav на сотни мегабайт.
-        self._temp_dir = tempfile.mkdtemp(prefix="reelsmaker_")
+        self._temp_dir = make_temp_dir()
         share = 0.35 if self._uses_transcription() else (0.05 if self.auto_crop else 0.0)
         if self.face_crop and self.output_format == REELS_FORMAT_NAME:
             share = min(0.5, share + 0.15)

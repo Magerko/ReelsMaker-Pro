@@ -50,25 +50,72 @@ def test_ffmpeg_dies_with_the_killed_program():
 DAY_AGO = time.time() - 25 * 3600
 
 
-def make_dir(parent, name, old=True):
+def make_dir(parent, name, old=True, ours=True):
     folder = parent / name
-    folder.mkdir()
-    (folder / "audio.wav").write_bytes(b"x")
+    (folder / "sub" / "deep").mkdir(parents=True)
+    for place in (folder, folder / "sub" / "deep"):
+        (place / "audio.wav").write_bytes(b"x")
+    if ours:
+        (folder / ".reelsmaker-temp").write_bytes(b"")
     if old:
-        os.utime(folder / "audio.wav", (DAY_AGO, DAY_AGO))
-        os.utime(folder, (DAY_AGO, DAY_AGO))
+        for root, _, files in os.walk(folder):
+            for path in [root] + [os.path.join(root, name) for name in files]:
+                os.utime(path, (DAY_AGO, DAY_AGO))
     return folder
 
 
 def test_only_old_folders_of_ours_are_removed(tmp_path):
-    for name, old in (("reelsmaker_old", True), ("reels_maker_old", True), ("reelsmaker_new", False),
-                      ("reelsmaker_busy", True), ("other_old", True)):
-        make_dir(tmp_path, name, old)
-    os.utime(tmp_path / "reelsmaker_busy" / "audio.wav")
-    (tmp_path / "reelsmaker_file").write_bytes(b"x")
-    os.utime(tmp_path / "reelsmaker_file", (DAY_AGO, DAY_AGO))
+    for name in ("reelsmaker_abcd1234", "reelsmaker_subs_abcd1234", "reelsmaker_style_ab_d1234",
+                 "reels_maker_abcd1234"):
+        make_dir(tmp_path, name)
+    make_dir(tmp_path, "reelsmaker_new01234", old=False)
+    make_dir(tmp_path, "other_abcd1234")
+    # Looks like ours, but a human made it; the second one even has our length.
+    make_dir(tmp_path, "reelsmaker_my_project", ours=False)
+    make_dir(tmp_path, "reelsmaker_my_notes", ours=False)
+    make_dir(tmp_path, "reelsmaker_my_copy_of_it")
+    os.utime(make_dir(tmp_path, "reelsmaker_busy0123") / "sub" / "deep" / "audio.wav")
+    (tmp_path / "reelsmaker_file0123").write_bytes(b"x")
+    os.utime(tmp_path / "reelsmaker_file0123", (DAY_AGO, DAY_AGO))
     remove_stale_temp_dirs(str(tmp_path))
-    assert sorted(os.listdir(tmp_path)) == ["other_old", "reelsmaker_busy", "reelsmaker_file", "reelsmaker_new"]
+    assert sorted(os.listdir(tmp_path)) == [
+        "other_abcd1234", "reelsmaker_busy0123", "reelsmaker_file0123", "reelsmaker_my_copy_of_it",
+        "reelsmaker_my_notes", "reelsmaker_my_project", "reelsmaker_new01234"]
+
+
+def test_every_temp_folder_of_the_program_can_be_recognised(tmp_path, monkeypatch):
+    import re
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    prefixes = []
+    for folder in ("ui", "utils", "workers"):
+        for name in os.listdir(os.path.join(ROOT, folder)):
+            if name.endswith(".py"):
+                with open(os.path.join(ROOT, folder, name), encoding="utf-8") as handle:
+                    prefixes += re.findall(r'(?<!def )make_temp_dir\("?([a-z_]*)"?\)', handle.read())
+    assert len(prefixes) == 4
+    for prefix in prefixes:
+        path = file_utils.make_temp_dir(*filter(None, [prefix]))
+        for item in (os.path.join(path, name) for name in os.listdir(path)):
+            os.utime(item, (DAY_AGO, DAY_AGO))
+        os.utime(path, (DAY_AGO, DAY_AGO))
+    assert len(os.listdir(tmp_path)) == 4
+    remove_stale_temp_dirs(str(tmp_path))
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="an open file blocks removal only on Windows")
+def test_folder_that_stays_is_not_logged_as_removed(tmp_path, caplog):
+    folder = make_dir(tmp_path, "reelsmaker_abcd1234")
+    caplog.set_level("INFO")
+    with open(folder / "audio.wav"):
+        remove_stale_temp_dirs(str(tmp_path))
+    assert "Removed" not in caplog.text and "Could not remove" in caplog.text
+    # And it is still recognised as ours the next time.
+    for item in folder.iterdir():
+        os.utime(item, (DAY_AGO, DAY_AGO))
+    os.utime(folder, (DAY_AGO, DAY_AGO))
+    remove_stale_temp_dirs(str(tmp_path))
+    assert "Removed" in caplog.text and os.listdir(tmp_path) == []
 
 
 class EntryOfPython310:
@@ -102,10 +149,18 @@ def test_junctions_are_never_followed(tmp_path):
     os.utime(victim, (DAY_AGO, DAY_AGO))
     temp = tmp_path / "temp"
     temp.mkdir()
-    link = temp / "reelsmaker_junction"
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(victim)], check=True, capture_output=True)
-    remove_stale_temp_dirs(str(temp))
-    assert os.listdir(victim) == ["precious.txt"] and os.path.lexists(link)
+    link = temp / "reelsmaker_junc1234"
+    inside = make_dir(temp, "reelsmaker_abcd1234") / "link"
+    (victim / ".reelsmaker-temp").write_bytes(b"")
+    for target in (link, inside):
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(target), str(victim)], check=True, capture_output=True)
+    stale, file_utils.STALE_SECONDS = file_utils.STALE_SECONDS, -60
+    try:
+        remove_stale_temp_dirs(str(temp))
+    finally:
+        file_utils.STALE_SECONDS = stale
+    assert sorted(os.listdir(victim)) == [".reelsmaker-temp", "precious.txt"]
+    assert os.listdir(temp) == ["reelsmaker_junc1234"]
 
 
 def test_exception_in_a_slot_is_logged_and_the_program_lives(tmp_path):

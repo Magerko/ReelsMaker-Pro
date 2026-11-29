@@ -8,7 +8,6 @@ import platform
 import shlex
 import shutil
 import re
-import tempfile
 from typing import List, NamedTuple, Optional, Tuple, Dict, Callable
 import logging
 from collections import deque
@@ -19,6 +18,7 @@ from .cancel import CancelToken, Cancelled, tracked
 from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, REELS_FORMAT_NAME, VIDEO_EXTENSIONS
 from .filter_graph import PROTOCOL_ARGS, build_preview_command, build_render_command, resolve_filter_templates
 from .face_crop import detect_face_track
+from .file_utils import make_temp_dir
 from .i18n import tr
 from .subtitle_style import subtitle_filter as build_subtitle_filter
 from .path_utils import resource_path
@@ -153,7 +153,7 @@ def subtitle_workdir(srt_path: Optional[str]):
     ext = os.path.splitext(srt_path)[1].lower()
     if not re.fullmatch(r"\.[a-z0-9]{1,5}", ext):
         ext = ".srt"
-    work_dir = tempfile.mkdtemp(prefix="reelsmaker_subs_")
+    work_dir = make_temp_dir("reelsmaker_subs_")
     try:
         name = "subs" + ext
         shutil.copyfile(srt_path, os.path.join(work_dir, name))

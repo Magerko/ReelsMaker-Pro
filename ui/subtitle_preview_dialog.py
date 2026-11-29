@@ -1,6 +1,5 @@
 import os
 import shutil
-import tempfile
 import uuid
 
 from PyQt5.QtWidgets import (
@@ -12,6 +11,7 @@ from PyQt5.QtGui import QColor, QImage, QPixmap
 
 from utils.constants import SUBTITLE_PRESETS
 from utils.ffmpeg_utils import generate_preview
+from utils.file_utils import make_temp_dir
 from utils.i18n import current_language, tr
 from utils.subtitle_style import FONT_CHOICES, normalize_style, write_sample_subtitles
 
@@ -53,7 +53,7 @@ class SubtitlePreviewDialog(QDialog):
         self.preview_params.pop('face_crop', None)
         self.sample_text = sample_text or tr("style.sample_text")
         self.current_style = normalize_style(style, current_language())
-        self.temp_dir = tempfile.mkdtemp(prefix="reelsmaker_style_")
+        self.temp_dir = make_temp_dir("reelsmaker_style_")
         self.threads = []
         self.pending = False
         self._loading = False

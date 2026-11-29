@@ -1,6 +1,7 @@
 import logging
 import os
 import mimetypes
+import re
 import shutil
 import stat
 import tempfile
@@ -11,14 +12,38 @@ from .constants import VIDEO_EXTENSIONS, GIF_EXTENSIONS
 mimetypes.init()
 logger = logging.getLogger(__name__)
 
-TEMP_PREFIXES = ("reelsmaker_", "reels_maker_")
+TEMP_PREFIX = "reelsmaker_"
+# Exactly what mkdtemp makes of my prefixes: eight random characters at the end.
+TEMP_NAME_RE = re.compile(r"(?:reelsmaker_(?:subs_|style_)?|reels_maker_)[a-z0-9_]{8}")
+TEMP_MARKER = ".reelsmaker-temp"
 STALE_SECONDS = 24 * 3600
+
+
+def make_temp_dir(prefix: str = TEMP_PREFIX) -> str:
+    """Временная папка с меткой, по которой программа потом узнаёт её как свою."""
+    path = tempfile.mkdtemp(prefix=prefix)
+    mark_temp_dir(path)
+    return path
+
+
+def mark_temp_dir(path: str):
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, TEMP_MARKER), "a", encoding="ascii"):
+        pass
 
 
 def _is_real_dir(entry: os.DirEntry) -> bool:
     # DirEntry.is_junction appeared in Python 3.12, so I ask for the attribute.
     attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
     return entry.is_dir(follow_symlinks=False) and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _newest_mtime(entry: os.DirEntry) -> float:
+    newest = entry.stat(follow_symlinks=False).st_mtime
+    if _is_real_dir(entry):
+        with os.scandir(entry.path) as items:
+            newest = max([newest] + [_newest_mtime(item) for item in items])
+    return newest
 
 
 def remove_stale_temp_dirs(base_dir: Optional[str] = None):
@@ -30,13 +55,19 @@ def remove_stale_temp_dirs(base_dir: Optional[str] = None):
         return
     for entry in entries:
         try:
-            if not entry.name.startswith(TEMP_PREFIXES) or not _is_real_dir(entry):
+            if (not TEMP_NAME_RE.fullmatch(entry.name) or not _is_real_dir(entry)
+                    or not os.path.isfile(os.path.join(entry.path, TEMP_MARKER))):
                 continue
             # Another running copy may own the folder: go by the newest thing in it.
-            newest = max([entry.stat().st_mtime] + [item.stat().st_mtime for item in os.scandir(entry.path)])
-            if time.time() - newest > STALE_SECONDS:
-                shutil.rmtree(entry.path, ignore_errors=True)
+            if time.time() - _newest_mtime(entry) <= STALE_SECONDS:
+                continue
+            shutil.rmtree(entry.path, ignore_errors=True)
+            if not os.path.exists(entry.path):
                 logger.info("Removed stale temp folder %s", entry.path)
+            else:
+                # The marker may be gone already; I put it back to try again later.
+                logger.warning("Could not remove the whole stale temp folder %s", entry.path)
+                mark_temp_dir(entry.path)
         except OSError as error:
             logger.warning("Cannot check temp folder %s: %s", entry.path, error)
 

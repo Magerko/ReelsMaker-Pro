@@ -1,6 +1,5 @@
 import os
 import sys
-import tempfile
 import uuid
 import shutil
 import subprocess
@@ -18,7 +17,7 @@ from PyQt5.QtWidgets import (
 import qtawesome as qta
 
 from workers.worker import Worker
-from utils.file_utils import is_video_file, find_videos_in_folder
+from utils.file_utils import is_video_file, find_videos_in_folder, make_temp_dir, mark_temp_dir
 from utils.constants import (
     FILTERS, FILTER_GROUPS, OVERLAY_POSITIONS, REELS_FORMAT_NAME, OUTPUT_FORMATS, CODECS,
     SPLIT_LAYOUTS, SPLIT_POSITIONS, SPLIT_CONTENT_TOP, SCENARIOS, RANDOM_FILLER,
@@ -904,7 +903,7 @@ class ProcessingWidgetContent(QWidget):
 
         in_path = selected_items[0].data(Qt.UserRole)
         # Another copy of the program may have cleaned this folder as a stale one.
-        os.makedirs(self.parent_window.temp_dir, exist_ok=True)
+        mark_temp_dir(self.parent_window.temp_dir)
         temp_preview_path = os.path.join(self.parent_window.temp_dir, f"preview_{uuid.uuid4()}.png")
 
         crop_filter = None
@@ -1325,7 +1324,7 @@ class ProcessingWidgetContent(QWidget):
 class VideoUnicApp(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.temp_dir = tempfile.mkdtemp(prefix="reels_maker_")
+        self.temp_dir = make_temp_dir("reels_maker_")
         self.temp_files = []
         self._close_requested = False
         self.settings = {
