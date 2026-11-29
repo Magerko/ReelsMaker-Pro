@@ -144,3 +144,58 @@ def test_stop_after_the_last_frame_does_not_spoil_the_file(tmp_path, monkeypatch
 def test_original_format_is_published_too(tmp_path, renders):
     report = run(make_worker(["a.mp4"], tmp_path, output_format=ORIGINAL_FORMAT))
     assert [os.path.basename(p) for p in report.succeeded] == ["a_processed.mp4"]
+
+
+def test_name_taken_during_the_render_is_not_overwritten(tmp_path, renders):
+    def someone_else(path):
+        for name in ("a_reels.mp4", "a_reels_3.mp4"):
+            (tmp_path / name).write_bytes(b"not yours")
+
+    renders.after = someone_else
+    # The second file's planned name, a_reels_2.mp4, must stay reserved for it.
+    report = run(make_worker(["x/a.mp4", "y/a.mov"], tmp_path))
+    assert report.ok
+    assert [os.path.basename(p) for p in report.succeeded] == ["a_reels_4.mp4", "a_reels_2.mp4"]
+    assert read(report.succeeded[0]) == b"rendered a.mp4" and read(report.succeeded[1]) == b"rendered a.mov"
+    assert read(tmp_path / "a_reels.mp4") == read(tmp_path / "a_reels_3.mp4") == b"not yours"
+
+
+def test_two_copies_rendering_into_one_folder_keep_everything(tmp_path, renders):
+    files = ["a.mp4", "b.mp4"]
+    reports = []
+
+    def second_copy(path):
+        # The second copy starts and finishes while the first one, with all
+        # its names already planned, has just rendered its first file.
+        renders.after = lambda path: None
+        reports.append(run(make_worker(files, tmp_path)))
+
+    renders.after = second_copy
+    reports.append(run(make_worker(files, tmp_path)))
+    results = [path for report in reports for path in report.succeeded]
+    assert all(report.ok for report in reports)
+    assert len(set(renders.paths)) == 4
+    assert sorted(os.path.basename(p) for p in results) == sorted(os.listdir(tmp_path)) == [
+        "a_reels.mp4", "a_reels_2.mp4", "b_reels.mp4", "b_reels_2.mp4"]
+    assert all(read(p) == b"rendered " + files[i % 2].encode() for i, p in enumerate(results))
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_rename_never_overwrites(tmp_path, monkeypatch, platform):
+    from utils.file_utils import rename_new
+    if platform == "nt" != os.name:
+        pytest.skip("os.rename refuses to overwrite only on Windows")
+    source, taken, free = (str(tmp_path / name) for name in ("source", "taken", "free"))
+    for path in (source, taken):
+        with open(path, "w") as handle:
+            handle.write(path)
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "name", platform)
+        with pytest.raises(FileExistsError):
+            rename_new(source, taken)
+        rename_new(source, free)
+        # A failed rename must not leave the empty file that held the name.
+        with pytest.raises(OSError):
+            rename_new(source, source + "2")
+    assert read(taken) == taken.encode() and read(free) == source.encode()
+    assert sorted(os.listdir(tmp_path)) == ["free", "taken"]

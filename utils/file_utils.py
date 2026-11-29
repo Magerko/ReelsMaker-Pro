@@ -35,6 +35,21 @@ def remove_stale_temp_dirs(base_dir: Optional[str] = None):
             logger.warning("Cannot check temp folder %s: %s", entry.path, error)
 
 
+def rename_new(source: str, target: str):
+    """Переименовывает, но никогда не перезаписывает: FileExistsError, если имя занято."""
+    if os.name == "nt":
+        os.rename(source, target)
+        return
+    # POSIX rename overwrites silently. I take the name first: of two programs
+    # only one can create it, and replacing my own empty file harms nobody.
+    os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    try:
+        os.replace(source, target)
+    except OSError:
+        os.remove(target)
+        raise
+
+
 def is_video_file(path: str) -> bool:
     if not os.path.isfile(path):
         return False

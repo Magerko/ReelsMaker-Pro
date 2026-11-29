@@ -7,7 +7,9 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict
+from itertools import chain, count
+from typing import Dict, Iterator, List, Optional, Set
+from uuid import uuid4
 
 from utils import ffmpeg_utils
 from utils.cancel import CancelToken, Cancelled
@@ -17,6 +19,7 @@ from utils.ffmpeg_utils import (
     check_input_format, detect_crop_dimensions, get_video_duration, has_audio_stream, pick_random_filler,
     process_single,
 )
+from utils.file_utils import rename_new
 from utils.i18n import tr
 from utils.subtitle_style import write_highlight_ass
 from utils.subtitle_utils import extract_audio, generate_srt_from_whisper
@@ -38,8 +41,17 @@ def output_path_for(in_path: str, out_dir: str, output_format: str) -> str:
 
 
 def partial_path_for(out_path: str) -> str:
+    # Random, because a second copy of the program may be rendering into the
+    # same folder under the same name right now.
     stem, ext = os.path.splitext(out_path)
-    return f"{stem}.part{ext}"
+    return f"{stem}.{uuid4().hex[:8]}.part{ext}"
+
+
+def numbered_paths(path: str) -> Iterator[str]:
+    stem, ext = os.path.splitext(path)
+    yield path
+    for number in count(2):
+        yield f"{stem}_{number}{ext}"
 
 
 def plan_output_paths(files: List[str], out_dir: str, output_format: str) -> List[str]:
@@ -47,18 +59,15 @@ def plan_output_paths(files: List[str], out_dir: str, output_format: str) -> Lis
 
     day1/clip.mp4 and day2/clip.mp4 (or clip.mp4 and clip.mov) used to write
     to the same file. I never pick a name that already exists in the output
-    folder either: a result of an earlier run stays untouched.
+    folder either: a result of an earlier run stays untouched. The plan books
+    nothing: another copy of the program may still take a name, see _publish.
     """
     taken = set()
     plan = []
     for path in files:
-        candidate = output_path_for(path, out_dir, output_format)
-        stem, ext = os.path.splitext(candidate)
-        number = 2
-        while (os.path.normcase(candidate) in taken or os.path.exists(candidate)
-               or os.path.exists(partial_path_for(candidate))):
-            candidate = f"{stem}_{number}{ext}"
-            number += 1
+        candidate = next(
+            name for name in numbered_paths(output_path_for(path, out_dir, output_format))
+            if os.path.normcase(name) not in taken and not os.path.exists(name))
         taken.add(os.path.normcase(candidate))
         plan.append(candidate)
     return plan
@@ -402,7 +411,8 @@ class Worker(QThread):
                     rendering = True
                     self._render(index, prepared, part_path)
                     rendering = False
-                    result_path = self._publish(part_path, out_path)
+                    result_path = self._publish(part_path, out_path, output_path_for(
+                        path, self.out_dir, self.output_format), out_paths)
                     report.succeeded.append(result_path)
                     self.output_paths.append(result_path)
                     if result_path == part_path:
@@ -434,17 +444,19 @@ class Worker(QThread):
                 future.cancel()
             executor.shutdown(wait=True)
 
-    def _publish(self, part_path: str, out_path: str) -> str:
+    def _publish(self, part_path: str, out_path: str, base_path: str, planned: List[str]) -> str:
         """Даёт готовому ролику итоговое имя; возвращает имя, которое получилось.
 
+        If someone has taken out_path meanwhile, I go on to the next number of
+        base_path, leaving alone the names planned for other files.
         The render is done and may have taken an hour, so from here on nothing
         deletes the file: if the rename never works, it stays as .part.
         """
+        reserved = {os.path.normcase(name) for name in planned}
         delays = iter(RENAME_DELAYS)
         while True:
             try:
-                os.replace(part_path, out_path)
-                return out_path
+                return self._claim_name(part_path, out_path, base_path, reserved)
             except OSError as error:
                 delay = next(delays, None)
                 if delay is not None and not self._cancel.wait(delay):
@@ -453,6 +465,16 @@ class Worker(QThread):
                     raise
                 logger.warning("Cannot rename the finished %s: %s", part_path, error)
                 return part_path
+
+    @staticmethod
+    def _claim_name(part_path: str, out_path: str, base_path: str, reserved: Set[str]) -> str:
+        free = (name for name in numbered_paths(base_path) if os.path.normcase(name) not in reserved)
+        for name in chain([out_path], free):
+            try:
+                rename_new(part_path, name)
+                return name
+            except FileExistsError:
+                continue
 
     @staticmethod
     def _remove_partial(out_path: str):
