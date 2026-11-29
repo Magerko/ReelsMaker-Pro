@@ -26,13 +26,20 @@ from .path_utils import resource_path
 logger = logging.getLogger(__name__)
 
 
+def _is_program(path: str) -> bool:
+    # Windows runs .bat and .cmd through cmd.exe, which would execute a part of
+    # a video's name: "a&del b.mp4".
+    return os.name != "nt" or path.lower().endswith(".exe")
+
+
 def find_executable(base_path, exe_name):
     if os.path.exists(base_path):
         return base_path
 
     logging.info(f"Info: Executable not found at '{base_path}'. Trying system PATH for '{exe_name}'...")
-    exe_in_path = shutil.which(exe_name)
-    if exe_in_path:
+    # By the full name, or a ffmpeg.bat earlier on PATH would hide the real one.
+    exe_in_path = shutil.which(exe_name + ".exe" if os.name == "nt" else exe_name)
+    if exe_in_path and _is_program(exe_in_path):
         logging.info(f"Info: Using '{exe_name}' found in system PATH: {exe_in_path}")
         return exe_in_path
 
@@ -57,7 +64,7 @@ def use_ffmpeg(path: Optional[str]):
     if not path:
         return
     folder, name = os.path.split(path)
-    if not os.path.isfile(path) or not name.lower().startswith("ffmpeg"):
+    if not os.path.isfile(path) or not name.lower().startswith("ffmpeg") or not _is_program(path):
         logger.warning("Ignoring ffmpeg path from the settings: %s", path)
         return
     FFMPEG_PATH_EFFECTIVE = path

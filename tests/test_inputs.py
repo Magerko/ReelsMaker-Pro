@@ -1,4 +1,5 @@
 """Source files are checked by content: no playlists, no protocols but file."""
+import os
 import subprocess
 
 import pytest
@@ -163,6 +164,30 @@ def test_ffmpeg_path_from_settings(tmp_path, default_ffmpeg):
     assert ffmpeg_utils.FFPROBE_PATH_EFFECTIVE == str(tmp_path / "ffprobe.exe")
     ffmpeg_utils.use_ffmpeg("")
     assert (ffmpeg_utils.FFMPEG_PATH_EFFECTIVE, ffmpeg_utils.FFPROBE_PATH_EFFECTIVE) == default_ffmpeg
+
+
+@pytest.mark.skipif(os.name != "nt", reason="batch files exist only on Windows")
+@pytest.mark.parametrize("ext", ["bat", "cmd"])
+def test_batch_file_is_never_run_as_ffmpeg(tmp_path, default_ffmpeg, monkeypatch, ext):
+    scripts, programs = tmp_path / "scripts", tmp_path / "programs"
+    for folder, suffix in ((scripts, ext), (programs, "exe")):
+        folder.mkdir()
+        for name in ("ffmpeg", "ffprobe"):
+            (folder / f"{name}.{suffix}").write_bytes(b"")
+    ffmpeg_utils.use_ffmpeg(str(scripts / f"ffmpeg.{ext}"))
+    assert (ffmpeg_utils.FFMPEG_PATH_EFFECTIVE, ffmpeg_utils.FFPROBE_PATH_EFFECTIVE) == default_ffmpeg
+
+    nowhere = str(tmp_path / "ffmpeg.exe")
+    monkeypatch.setenv("PATH", str(scripts))
+    assert ffmpeg_utils.find_executable(nowhere, "ffmpeg") is None
+    monkeypatch.setenv("PATH", os.pathsep.join((str(scripts), str(programs))))
+    found = ffmpeg_utils.find_executable(nowhere, "ffprobe")
+    assert found.lower() == str(programs / "ffprobe.exe").lower()
+
+    # An .exe from the settings never brings along a batch file from its folder.
+    (scripts / "ffmpeg.exe").write_bytes(b"")
+    ffmpeg_utils.use_ffmpeg(str(scripts / "ffmpeg.exe"))
+    assert ffmpeg_utils.FFPROBE_PATH_EFFECTIVE.lower() == found.lower()
 
 
 @pytest.mark.parametrize("name,exists", [("ffmpeg.exe", False), ("notepad.exe", True)])
