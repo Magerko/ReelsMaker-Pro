@@ -53,22 +53,32 @@ def normalize_style(style: Optional[Dict], language: Optional[str] = None) -> Di
     """Полный стиль с проверенными значениями. Понимает старый ключ font_size."""
     result = dict(DEFAULT_STYLE)
     result["font"] = default_font_for(language)
-    for key, value in (style or {}).items():
+    for key, value in (style if isinstance(style, dict) else {}).items():
         if key == "font_size":
             key = "size"
         if key in result and value is not None:
             result[key] = value
-    result["size"] = int(min(max(int(result["size"]), 6), 200))
-    result["outline_width"] = int(min(max(int(result["outline_width"]), 0), 10))
-    result["shadow"] = int(min(max(int(result["shadow"]), 0), 10))
-    position = int(result["position"])
+    result["size"] = min(max(_integer(result, "size"), 6), 200)
+    result["outline_width"] = min(max(_integer(result, "outline_width"), 0), 10)
+    result["shadow"] = min(max(_integer(result, "shadow"), 0), 10)
+    position = _integer(result, "position")
     result["position"] = position if 1 <= position <= 9 else 2
     for key in ("color", "outline_color", "highlight_color"):
         result[key] = _normalize_hex(result[key], DEFAULT_STYLE[key])
-    result["font"] = str(result["font"]).replace(",", " ").replace("'", "").strip() or DEFAULT_FONT
-    result["bold"] = bool(result["bold"])
-    result["word_highlight"] = bool(result["word_highlight"])
+    if not isinstance(result["font"], str):
+        result["font"] = default_font_for(language)
+    result["font"] = result["font"].replace(",", " ").replace("'", "").strip() or DEFAULT_FONT
+    for key in ("bold", "word_highlight"):
+        if not isinstance(result[key], bool):
+            result[key] = DEFAULT_STYLE[key]
     return result
+
+
+def _integer(style: Dict, key: str) -> int:
+    try:
+        return int(style[key])
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_STYLE[key]
 
 
 def _normalize_hex(value, fallback: str) -> str:
