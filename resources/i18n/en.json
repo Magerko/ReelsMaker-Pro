@@ -22,6 +22,7 @@
   "crop.group_tip": "Removes black bars around the source.\n\nThe borders are detected automatically from a few seconds in the middle.",
   "dialog.confirm": "Confirm",
   "dialog.quit_while_processing": "Videos are still being processed. Stop and quit?",
+  "error.empty_output": "FFmpeg finished without an error, but the result has no video. The empty file was deleted; try again or change the settings.",
   "error.exit_code": "exit code {code}",
   "error.ffmpeg": "FFmpeg failed (code {code}). Last lines of its log:\n{log}",
   "error.internal": "An internal error occurred. Details are in the log:\n{path}",

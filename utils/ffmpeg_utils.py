@@ -124,6 +124,14 @@ class FFmpegError(RuntimeError):
                          + (f":\n{details}" if details else ""))
 
 
+class EmptyOutputError(RuntimeError):
+    """ffmpeg ended without an error but wrote no video; text already translated."""
+
+    @property
+    def user_message(self) -> str:
+        return str(self)
+
+
 class UnsupportedFormatError(ValueError):
     """Файл не того формата, который здесь годится; текст уже переведён."""
 
@@ -340,6 +348,7 @@ class MediaInfo(NamedTuple):
     format_name: str
     duration: float
     has_audio: bool
+    has_video: bool = True
 
 
 _probe_cache = OrderedDict()
@@ -387,8 +396,8 @@ def _probe_media(path: str, cancel_token: Optional[CancelToken]) -> MediaInfo:
         duration = float(container.get("duration", 0))
     except ValueError:
         duration = 0.0
-    return MediaInfo(container.get("format_name", ""), duration,
-                     any(stream.get("codec_type") == "audio" for stream in data.get("streams", [])))
+    kinds = {stream.get("codec_type") for stream in data.get("streams", [])}
+    return MediaInfo(container.get("format_name", ""), duration, "audio" in kinds, "video" in kinds)
 
 
 def check_input_format(path: str, cancel_token: Optional[CancelToken] = None):
@@ -402,6 +411,23 @@ def check_input_format(path: str, cancel_token: Optional[CancelToken] = None):
     format_name = probe_media(path, cancel_token).format_name
     if not SUPPORTED_FORMATS.intersection(format_name.split(",")):
         raise UnsupportedFormatError(tr("error.unsupported_format", format=format_name or "?"))
+
+
+def check_output_has_video(path: str):
+    """Raises EmptyOutputError if a finished render holds no video frames.
+
+    A silent ffprobe (missing, hung, odd answer) never counts against the
+    file: a render that took an hour is not thrown away on a doubt.
+    """
+    if not FFPROBE_PATH_EFFECTIVE:
+        return
+    try:
+        info = _probe_media(path, None)
+    except Exception as error:
+        logger.warning("Cannot check the finished file %s: %s", path, error)
+        return
+    if not info.has_video or info.duration <= 0:
+        raise EmptyOutputError(tr("error.empty_output"))
 
 
 def check_extra_input(path: Optional[str], cancel_token: Optional[CancelToken] = None):

@@ -15,7 +15,7 @@ from utils.cancel import CancelToken, Cancelled
 from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT, REELS_FORMAT_NAME
 from utils.face_crop import detect_face_track
 from utils.ffmpeg_utils import (
-    check_input_format, detect_crop_dimensions, get_video_duration, has_audio_stream, pick_random_filler,
+    check_input_format, check_output_has_video, detect_crop_dimensions, get_video_duration, has_audio_stream, pick_random_filler,
     process_single,
 )
 from utils.file_utils import make_temp_dir, rename_new
@@ -349,6 +349,7 @@ class Worker(QThread):
             progress_callback=on_progress,
             cancel_token=self._cancel,
         )
+        check_output_has_video(out_path)
 
     # --- пакет --------------------------------------------------------------
 

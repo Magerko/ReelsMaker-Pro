@@ -22,6 +22,7 @@
   "crop.group_tip": "去除原视频四周的黑边。\n\n边界根据视频中间几秒自动检测。",
   "dialog.confirm": "确认",
   "dialog.quit_while_processing": "视频仍在处理中。停止并退出吗？",
+  "error.empty_output": "FFmpeg 未报错，但结果中没有视频。空文件已删除，请重试或更改设置。",
   "error.exit_code": "退出代码 {code}",
   "error.ffmpeg": "FFmpeg 出错（代码 {code}）。日志末尾：\n{log}",
   "error.internal": "发生内部错误，详细信息见日志：\n{path}",

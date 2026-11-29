@@ -197,3 +197,42 @@ def test_random_filler_from_the_library(qapp, tmp_path, monkeypatch):
         worker.run()
         assert reports[0].ok, reports[0].details()
         assert probe(reports[0].succeeded[0])[:2] == (1080, 1920)
+
+
+@needs_ffmpeg
+def test_empty_result_is_a_failure_and_is_deleted(qapp, tmp_path, monkeypatch):
+    import subprocess
+    from conftest import FFMPEG
+    from workers import worker as worker_module
+    good = make_clip(tmp_path / "a.mp4", seconds=1)
+
+    def fake_process_single(in_path, out_path, **kwargs):
+        # Seeking past the end gives exit code 0 and a tiny file without frames.
+        subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", "100", "-i", in_path,
+                        "-t", "1", "-c:v", "libx264", out_path], check=True)
+
+    monkeypatch.setattr(worker_module, "process_single", fake_process_single)
+    worker = make_worker([good], tmp_path / "out")
+    reports = []
+    worker.batch_finished.connect(reports.append)
+    worker.run()
+
+    report = reports[0]
+    assert report.succeeded == [] and len(report.failed) == 1
+    assert "no video" in report.failed[0].message
+    assert os.listdir(tmp_path / "out") == []
+
+
+@needs_ffmpeg
+def test_finished_file_is_kept_when_ffprobe_is_silent(tmp_path, monkeypatch):
+    from utils import ffmpeg_utils
+    clip = make_clip(tmp_path / "a.mp4", seconds=1)
+    ffmpeg_utils.check_output_has_video(clip)
+
+    def hung(*args, **kwargs):
+        raise TimeoutError("no answer")
+
+    monkeypatch.setattr(ffmpeg_utils, "_probe_media", hung)
+    ffmpeg_utils.check_output_has_video(clip)
+    monkeypatch.setattr(ffmpeg_utils, "FFPROBE_PATH_EFFECTIVE", None)
+    ffmpeg_utils.check_output_has_video(str(tmp_path / "missing.mp4"))
