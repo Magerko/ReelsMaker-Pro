@@ -131,3 +131,20 @@ def test_ffmpeg_from_settings_is_the_one_that_runs(tmp_path, default_ffmpeg, mon
     with pytest.raises(FileNotFoundError):
         ffmpeg_utils.run_ffmpeg(["-version"])
     assert launched == [str(own)]
+
+
+@needs_ffmpeg
+def test_one_ffprobe_per_file_until_it_changes(tmp_path, monkeypatch):
+    path = make_clip(tmp_path / "a.mp4", seconds=1, size="320x240")
+    calls = []
+    real = ffmpeg_utils._ffprobe
+    monkeypatch.setattr(ffmpeg_utils, "_ffprobe", lambda *a: calls.append(a) or real(*a))
+    for _ in range(2):
+        check_input_format(path)
+        assert ffmpeg_utils.get_video_duration(path) == pytest.approx(1, abs=0.1)
+        assert ffmpeg_utils.has_audio_stream(path) is True
+    assert len(calls) == 1
+    make_clip(path, seconds=2, size="320x240", audio=False)
+    assert ffmpeg_utils.get_video_duration(path) == pytest.approx(2, abs=0.1)
+    assert ffmpeg_utils.has_audio_stream(path) is False
+    assert len(calls) == 2

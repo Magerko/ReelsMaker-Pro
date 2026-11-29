@@ -1,5 +1,6 @@
 # C:\Users\27030\Desktop\RLS\utils\ffmpeg_utils.py
 
+import json
 import os
 import subprocess
 import random
@@ -8,10 +9,11 @@ import shlex
 import shutil
 import re
 import tempfile
-from typing import List, Optional, Tuple, Dict, Callable
+from typing import List, NamedTuple, Optional, Tuple, Dict, Callable
 import logging
 from collections import deque
 from contextlib import contextmanager
+from functools import lru_cache
 
 from .cancel import CancelToken, Cancelled, tracked
 from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, REELS_FORMAT_NAME, VIDEO_EXTENSIONS
@@ -306,6 +308,43 @@ def _ffprobe(path: str, *arguments: str) -> subprocess.CompletedProcess:
         stdin=subprocess.DEVNULL, creationflags=creationflags, startupinfo=startupinfo)
 
 
+class MediaInfo(NamedTuple):
+    format_name: str
+    duration: float
+    has_audio: bool
+
+
+def probe_media(path: str) -> MediaInfo:
+    # Starting ffprobe costs up to a second on a busy machine, and one file is
+    # asked about several times on its way through the batch.
+    path = os.path.abspath(path)
+    try:
+        stat = os.stat(path)
+        version = stat.st_mtime_ns, stat.st_size
+    except OSError:
+        version = 0, 0
+    return _probe_media(path, *version)
+
+
+@lru_cache(maxsize=256)
+def _probe_media(path: str, _mtime: int, _size: int) -> MediaInfo:
+    name = os.path.basename(path)
+    try:
+        result = _ffprobe(path, "-show_entries", "format=format_name,duration:stream=codec_type", "-of", "json")
+    except subprocess.TimeoutExpired:
+        raise FFmpegError(1, name, [f"ffprobe: no answer in {PROBE_TIMEOUT} s"]) from None
+    if result.returncode != 0:
+        raise FFmpegError(result.returncode, name, [s.strip() for s in result.stderr.splitlines() if s.strip()])
+    data = json.loads(result.stdout)
+    container = data.get("format", {})
+    try:
+        duration = float(container.get("duration", 0))
+    except ValueError:
+        duration = 0.0
+    return MediaInfo(container.get("format_name", ""), duration,
+                     any(stream.get("codec_type") == "audio" for stream in data.get("streams", [])))
+
+
 def check_input_format(path: str):
     """Бросает ошибку, если файл не видео: например, плейлист с именем .mp4.
 
@@ -314,14 +353,7 @@ def check_input_format(path: str):
     """
     if not FFPROBE_PATH_EFFECTIVE:
         return
-    name = os.path.basename(path)
-    try:
-        result = _ffprobe(path, "-show_entries", "format=format_name", "-of", "default=nw=1:nk=1")
-    except subprocess.TimeoutExpired:
-        raise FFmpegError(1, name, [f"ffprobe: no answer in {PROBE_TIMEOUT} s"]) from None
-    if result.returncode != 0:
-        raise FFmpegError(result.returncode, name, [s.strip() for s in result.stderr.splitlines() if s.strip()])
-    format_name = result.stdout.strip()
+    format_name = probe_media(path).format_name
     if not SUPPORTED_FORMATS.intersection(format_name.split(",")):
         raise UnsupportedFormatError(tr("error.unsupported_format", format=format_name or "?"))
 
@@ -346,9 +378,7 @@ def get_video_duration(path: str) -> float:
         logging.warning("ffprobe not found, cannot get video duration.")
         return 0.0
     try:
-        result = _ffprobe(path, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1")
-        result.check_returncode()
-        return float(result.stdout.strip())
+        return probe_media(path).duration
     except Exception:
         return 0.0
 
@@ -358,10 +388,7 @@ def has_audio_stream(path: str) -> bool:
     if not FFPROBE_PATH_EFFECTIVE:
         return True
     try:
-        result = _ffprobe(path, "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0")
-        if result.returncode != 0:
-            return True
-        return bool(result.stdout.strip())
+        return probe_media(path).has_audio
     except Exception as e:
         logger.warning(f"Audio probe failed for {os.path.basename(path)}: {e}")
         return True
