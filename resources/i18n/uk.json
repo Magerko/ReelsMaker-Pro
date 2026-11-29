@@ -28,6 +28,7 @@
   "error.out_dir": "Не вдалося створити вихідну теку {path}: {error}",
   "error.srt_missing": "Файл субтитрів не знайдено: {path}",
   "error.transcribe": "Не вдалося розпізнати мовлення. Під час першого запуску модель завантажується з інтернету. Помилка: {error}",
+  "error.unsupported_format": "Це не відеофайл, який програма вміє відкривати (формат: {format}).",
   "filter.audio_files": "Аудіофайли (*.mp3 *.wav *.m4a *.aac)",
   "filter.blur_light": "Розмиття (легке)",
   "filter.blur_strong": "Розмиття (сильне)",

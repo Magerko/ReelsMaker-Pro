@@ -13,8 +13,8 @@ from utils.cancel import CancelToken, Cancelled
 from utils.constants import RANDOM_FILLER, ORIGINAL_FORMAT, REELS_FORMAT_NAME
 from utils.face_crop import detect_face_track
 from utils.ffmpeg_utils import (
-    FFMPEG_PATH_EFFECTIVE, detect_crop_dimensions, get_video_duration, has_audio_stream, pick_random_filler,
-    process_single,
+    FFMPEG_PATH_EFFECTIVE, check_input_format, detect_crop_dimensions, get_video_duration, has_audio_stream,
+    pick_random_filler, process_single,
 )
 from utils.i18n import tr
 from utils.subtitle_style import write_highlight_ass
@@ -230,6 +230,7 @@ class Worker(QThread):
         total = len(self.files)
         prepared = Prepared()
         try:
+            check_input_format(path)
             if self.auto_crop:
                 self._emit_status(prepare_line=tr("status.detect_crop", index=index + 1, total=total))
                 prepared.crop_filter = detect_crop_dimensions(path, cancel_token=token)

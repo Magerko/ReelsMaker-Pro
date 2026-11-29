@@ -157,7 +157,7 @@ def track(ffmpeg, video, crop_filter='', start=0.0, duration=0.0, progress=None,
     command = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error']
     if start > 0:
         command += ['-ss', '%.3f' % start]
-    command += ['-i', video]
+    command += ['-protocol_whitelist', 'file', '-i', video]
     if duration > 0:
         command += ['-t', '%.3f' % duration]
     command += ['-an', '-vf', ','.join(filters), '-c:v', 'ppm', '-f', 'image2pipe', 'pipe:1']

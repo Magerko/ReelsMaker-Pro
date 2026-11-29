@@ -17,6 +17,8 @@ from .constants import (
 NO_FILTER = "none"
 RANDOM_FILTER = "random"
 RANDOM_COLOR_FILTER = "random_color"
+# The user's files are local; nothing inside them may make ffmpeg go elsewhere.
+PROTOCOL_ARGS = ("-protocol_whitelist", "file")
 DEFAULT_OVERLAY_POSITION = "x=(W-w)/2:y=(H-h)/2"
 
 
@@ -319,12 +321,12 @@ def build_render_command(
         # бесконечного потока нет длины, и рендер не закончился бы.
         if has_overlay_audio:
             cmd.extend(["-stream_loop", "-1"])
-        cmd.extend(["-i", in_path])
+        cmd.extend([*PROTOCOL_ARGS, "-i", in_path])
         main_audio_label = None
     else:
         if unique and unique['head'] > 0:
             cmd.extend(["-ss", f"{unique['head']:.3f}"])
-        cmd.extend(["-i", in_path])
+        cmd.extend([*PROTOCOL_ARGS, "-i", in_path])
         # [0:a] у файла без звуковой дорожки роняет весь граф.
         main_audio_label = "[0:a]" if has_audio else None
     input_count += 1
@@ -334,7 +336,7 @@ def build_render_command(
     # Длину ограничит -shortest по основному видео.
     filler_label = None
     if filler_path and os.path.exists(filler_path):
-        cmd.extend(["-stream_loop", "-1", "-i", filler_path])
+        cmd.extend(["-stream_loop", "-1", *PROTOCOL_ARGS, "-i", filler_path])
         filler_label = f"[{input_count}:v]"
         input_count += 1
 
@@ -344,13 +346,13 @@ def build_render_command(
         if overlay_file.lower().endswith('.gif'):
             overlay_looped = True
             cmd.extend(["-stream_loop", "-1"])
-        cmd.extend(["-i", overlay_file])
+        cmd.extend([*PROTOCOL_ARGS, "-i", overlay_file])
         overlay_label = f"[{input_count}:v]"
         input_count += 1
 
     overlay_audio_label = None
     if has_overlay_audio:
-        cmd.extend(["-i", overlay_audio_path])
+        cmd.extend([*PROTOCOL_ARGS, "-i", overlay_audio_path])
         overlay_audio_label = f"[{input_count}:a]"
         input_count += 1
 
@@ -439,18 +441,18 @@ def build_preview_command(
     cmd = ["-y"]
     if not is_gif_input:
         cmd.extend(["-ss", str(seek_seconds)])
-    cmd.extend(["-i", in_path])
+    cmd.extend([*PROTOCOL_ARGS, "-i", in_path])
     input_count = 1
 
     filler_label = None
     if filler_path and os.path.exists(filler_path):
-        cmd.extend(["-i", filler_path])
+        cmd.extend([*PROTOCOL_ARGS, "-i", filler_path])
         filler_label = f"[{input_count}:v]"
         input_count += 1
 
     overlay_label = None
     if overlay_file and os.path.exists(overlay_file):
-        cmd.extend(["-i", overlay_file])
+        cmd.extend([*PROTOCOL_ARGS, "-i", overlay_file])
         overlay_label = f"[{input_count}:v]"
         input_count += 1
 

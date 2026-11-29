@@ -15,8 +15,9 @@ from contextlib import contextmanager
 
 from .cancel import CancelToken, Cancelled, tracked
 from .constants import FFMPEG_EXE_PATH, PRESETS_DIR, REELS_FORMAT_NAME, VIDEO_EXTENSIONS
-from .filter_graph import build_preview_command, build_render_command, resolve_filter_templates
+from .filter_graph import PROTOCOL_ARGS, build_preview_command, build_render_command, resolve_filter_templates
 from .face_crop import detect_face_track
+from .i18n import tr
 from .subtitle_style import subtitle_filter as build_subtitle_filter
 from .path_utils import resource_path
 
@@ -44,6 +45,13 @@ FFPROBE_PATH_BASE = FFMPEG_PATH_BASE.replace("ffmpeg.exe", "ffprobe.exe")
 FFMPEG_PATH_EFFECTIVE = find_executable(FFMPEG_PATH_BASE, "ffmpeg")
 FFPROBE_PATH_EFFECTIVE = find_executable(FFPROBE_PATH_BASE, "ffprobe")
 
+
+# Containers I accept as a source video or a filler clip, by ffprobe's name.
+# All of them hold their own data; playlists (concat, hls, dash) are left out.
+SUPPORTED_FORMATS = frozenset((
+    "mov", "mp4", "matroska", "webm", "avi", "flv", "asf", "gif", "mpeg", "mpegts", "ogg",
+))
+PROBE_TIMEOUT = 30
 
 # Сколько последних строк вывода ffmpeg держать для сообщения об ошибке. Раньше
 # копился весь вывод уровня debug: на длинном ролике это сотни мегабайт.
@@ -80,6 +88,14 @@ class FFmpegError(RuntimeError):
         details = "\n".join(self.tail[-15:])
         super().__init__(f"FFmpeg exited with code {self.code_text} on '{input_name}'"
                          + (f":\n{details}" if details else ""))
+
+
+class UnsupportedFormatError(ValueError):
+    """Файл открывается, но это не видео; текст уже переведён."""
+
+    @property
+    def user_message(self) -> str:
+        return str(self)
 
 
 def _hidden_window_flags():
@@ -197,6 +213,7 @@ def detect_crop_dimensions(path: str, cancel_token: Optional[CancelToken] = None
             "-hide_banner",
             "-ss", "5",
             "-t", "10",
+            *PROTOCOL_ARGS,
             "-i", path,
             "-vf", "cropdetect=limit=24:round=16",
             "-an",
@@ -262,37 +279,46 @@ def detect_crop_dimensions(path: str, cancel_token: Optional[CancelToken] = None
 # ==============================================================================
 
 
+def _ffprobe(path: str, *arguments: str) -> subprocess.CompletedProcess:
+    creationflags, startupinfo = _hidden_window_flags()
+    return subprocess.run(
+        [FFPROBE_PATH_EFFECTIVE, "-v", "error", *PROTOCOL_ARGS, *arguments, os.path.abspath(path)],
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=PROBE_TIMEOUT,
+        stdin=subprocess.DEVNULL, creationflags=creationflags, startupinfo=startupinfo)
+
+
+def check_input_format(path: str):
+    """Бросает ошибку, если файл не видео: например, плейлист с именем .mp4.
+
+    ffmpeg goes by the content, not by the extension: a concat script named
+    .mp4 would quietly pull in other videos that lie next to it.
+    """
+    if not FFPROBE_PATH_EFFECTIVE:
+        return
+    name = os.path.basename(path)
+    try:
+        result = _ffprobe(path, "-show_entries", "format=format_name", "-of", "default=nw=1:nk=1")
+    except subprocess.TimeoutExpired:
+        raise FFmpegError(1, name, [f"ffprobe: no answer in {PROBE_TIMEOUT} s"]) from None
+    if result.returncode != 0:
+        raise FFmpegError(result.returncode, name, [s.strip() for s in result.stderr.splitlines() if s.strip()])
+    format_name = result.stdout.strip()
+    if not SUPPORTED_FORMATS.intersection(format_name.split(",")):
+        raise UnsupportedFormatError(tr("error.unsupported_format", format=format_name or "?"))
+
+
 def get_video_dimensions(path: str) -> Tuple[int, int]:
     if not FFPROBE_PATH_EFFECTIVE:
         logging.warning("ffprobe not found, cannot get video dimensions.")
         return 0, 0
-
-    cmd = [FFPROBE_PATH_EFFECTIVE, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-           "-of", "csv=s=x:p=0", path]
     try:
-        creationflags = 0;
-        startupinfo = None
-        if platform.system() == "Windows": creationflags = subprocess.CREATE_NO_WINDOW; startupinfo = subprocess.STARTUPINFO(); startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW; startupinfo.wShowWindow = subprocess.SW_HIDE
-
-        process_cwd = os.path.dirname(FFPROBE_PATH_EFFECTIVE)
-
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8', errors='replace',
-                                creationflags=creationflags, startupinfo=startupinfo, cwd=process_cwd)
-        dims = result.stdout.strip().split('x')
-        if len(dims) == 2:
-            return int(dims[0]), int(dims[1])
-        else:
-            logging.warning(
-                f"Warning: Could not parse dimensions from ffprobe output: '{result.stdout.strip()}' for file '{os.path.basename(path)}'");
-            return 0, 0
-    except subprocess.CalledProcessError as e:
-        logging.error(f"Error running ffprobe for '{os.path.basename(path)}': {e.stderr.strip()}");
-        return 0, 0
-    except FileNotFoundError:
-        logging.error(f"Error: ffprobe executable not found at '{FFPROBE_PATH_EFFECTIVE}'.");
-        return 0, 0
+        result = _ffprobe(path, "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                          "-of", "csv=s=x:p=0")
+        result.check_returncode()
+        width, height = result.stdout.strip().split('x')
+        return int(width), int(height)
     except Exception as e:
-        logging.error(f"Unexpected error getting dimensions for '{os.path.basename(path)}': {e}");
+        logging.error(f"Cannot get dimensions of '{os.path.basename(path)}': {e}")
         return 0, 0
 
 
@@ -300,18 +326,9 @@ def get_video_duration(path: str) -> float:
     if not FFPROBE_PATH_EFFECTIVE:
         logging.warning("ffprobe not found, cannot get video duration.")
         return 0.0
-
-    cmd = [FFPROBE_PATH_EFFECTIVE, "-v", "error", "-show_entries", "format=duration", "-of",
-           "default=noprint_wrappers=1:nokey=1", path]
     try:
-        creationflags = 0;
-        startupinfo = None
-        if platform.system() == "Windows": creationflags = subprocess.CREATE_NO_WINDOW; startupinfo = subprocess.STARTUPINFO(); startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW; startupinfo.wShowWindow = subprocess.SW_HIDE
-
-        process_cwd = os.path.dirname(FFPROBE_PATH_EFFECTIVE)
-
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding='utf-8', errors='replace',
-                                creationflags=creationflags, startupinfo=startupinfo, cwd=process_cwd)
+        result = _ffprobe(path, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1")
+        result.check_returncode()
         return float(result.stdout.strip())
     except Exception:
         return 0.0
@@ -321,12 +338,8 @@ def has_audio_stream(path: str) -> bool:
     """Есть ли в файле звуковая дорожка. При сбое проверки считаем, что есть."""
     if not FFPROBE_PATH_EFFECTIVE:
         return True
-    cmd = [FFPROBE_PATH_EFFECTIVE, "-v", "error", "-select_streams", "a",
-           "-show_entries", "stream=index", "-of", "csv=p=0", path]
     try:
-        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30,
-                                stdin=subprocess.DEVNULL, creationflags=creationflags)
+        result = _ffprobe(path, "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0")
         if result.returncode != 0:
             return True
         return bool(result.stdout.strip())
@@ -467,6 +480,9 @@ def process_single(
     # ffmpeg runs in the subtitle folder, so every other path must be absolute.
     in_path, out_path, overlay_file, overlay_audio_path, filler_path = (
         _absolute(p) for p in (in_path, out_path, overlay_file, overlay_audio_path, filler_path))
+    check_input_format(in_path)
+    if filler_path and os.path.exists(filler_path):
+        check_input_format(filler_path)
     duration = get_video_duration(in_path)
     with subtitle_workdir(srt_path) as (work_dir, subtitle_name):
         cmd = build_render_command(
@@ -523,6 +539,9 @@ def generate_preview(
 ):
     in_path, out_path, overlay_file, filler_path = (
         _absolute(p) for p in (in_path, out_path, overlay_file, filler_path))
+    check_input_format(in_path)
+    if filler_path and os.path.exists(filler_path):
+        check_input_format(filler_path)
     duration = get_video_duration(in_path)
     is_gif_input = in_path.lower().endswith('.gif')
     seek = duration / 2 if duration > 0 and not is_gif_input else 0

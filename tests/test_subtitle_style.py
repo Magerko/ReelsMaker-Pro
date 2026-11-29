@@ -88,6 +88,7 @@ def test_process_single_passes_the_whole_style(monkeypatch, tmp_path):
     from utils import ffmpeg_utils
     captured = {}
     monkeypatch.setattr(ffmpeg_utils, "run_ffmpeg", lambda cmd, *a, **k: captured.setdefault("cmd", cmd))
+    monkeypatch.setattr(ffmpeg_utils, "check_input_format", lambda path: None)
     monkeypatch.setattr(ffmpeg_utils, "get_video_duration", lambda path: 5.0)
     monkeypatch.setattr(ffmpeg_utils, "has_audio_stream", lambda path: True)
     srt = tmp_path / "s.srt"

@@ -28,6 +28,7 @@
   "error.out_dir": "Не удалось создать выходную папку {path}: {error}",
   "error.srt_missing": "Файл субтитров не найден: {path}",
   "error.transcribe": "Не удалось распознать речь. При первом запуске модель скачивается из интернета. Ошибка: {error}",
+  "error.unsupported_format": "Это не видеофайл, который программа умеет открывать (формат: {format}).",
   "filter.audio_files": "Аудиофайлы (*.mp3 *.wav *.m4a *.aac)",
   "filter.blur_light": "Размытие (легкое)",
   "filter.blur_strong": "Размытие (сильное)",

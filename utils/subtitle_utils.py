@@ -3,6 +3,7 @@ from typing import Callable, Optional
 
 from .cancel import CancelToken
 from .ffmpeg_utils import format_exit_code, run_ffmpeg
+from .filter_graph import PROTOCOL_ARGS
 from .i18n import tr
 from .transcribe_cli import WORKER_FLAG
 from .worker_process import WorkerError, run_worker
@@ -12,6 +13,7 @@ logger = logging.getLogger(__name__)
 def extract_audio(video_path: str, audio_path: str, cancel_token: Optional[CancelToken] = None):
     cmd = [
         "-y",
+        *PROTOCOL_ARGS,
         "-i", video_path,
         "-vn",
         "-ar", "16000",

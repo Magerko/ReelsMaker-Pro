@@ -60,6 +60,9 @@ def describe_error(error: Exception) -> str:
     if tail:
         code = getattr(error, "code_text", None) or getattr(error, "returncode", "?")
         return tr("error.ffmpeg", code=code, log="\n".join(tail[-8:]))
+    message = getattr(error, "user_message", None)
+    if message:
+        return message
     if isinstance(error, FileNotFoundError):
         return tr("error.not_found", error=error)
     if isinstance(error, subprocess.CalledProcessError) and error.output:
